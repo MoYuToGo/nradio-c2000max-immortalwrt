@@ -125,7 +125,7 @@ squashfs 参数必须是：
 |---|---|
 | `etc/config/network` | LAN = `br-lan`（ports `eth0`）；WAN = `eth1`（NCM）；LAN MAC `<mac>` |
 | `etc/uci-defaults/99-c2000-network` | 首次启动重建 network/dhcp（含 IPv6 中继） |
-| `etc/uci-defaults/98-c2000-firewall` | 首次启动关闭 `flow_offloading_hw`（USB WAN 下无效，见 `docs/HNAT.md`） |
+| `etc/config/firewall` | 基线默认值 + `flow_offloading_hw=0`（USB WAN 下无效，见 `docs/HNAT.md`）；整份文件只有这一行与上游不同，升基线时需同步 |
 | `etc/config/wireless` | 2.4G（SSID `ImmortalWrt-2.4G`，`EHT40`/ch7/`noscan 1`）、5G（`ImmortalWrt-5G`，`EHT160`/ch36），`country US`，开放；不带 MLO 热点 |
 | `etc/config/dhcp` | LAN DHCP 100–249/12h；LAN/WAN 走 IPv6 中继（`ra/dhcpv6/ndp=relay` + `master`） |
 | `usr/sbin/5g-up` + `etc/init.d/5g-up` | MT5700M-CN 拨号（`AT^SETAUTODIAL` / `AT^NDISDUP`） |
