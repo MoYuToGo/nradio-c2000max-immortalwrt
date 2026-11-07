@@ -1,0 +1,23 @@
+GNU General Public License v2.0 (GPL-2.0)
+
+Copyright (C) 2025-2026 the nradio-c2000max-immortalwrt contributors
+
+This project is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, version 2 of the License.
+
+This project is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more
+details.
+
+The full text of the GNU General Public License version 2 is available at
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+Notes
+-----
+* Everything under patches/ is derived from OpenWrt/ImmortalWrt
+  (GPL-2.0-only) and keeps that license.
+* scripts/, sd/ and docs/ are released under GPL-2.0-or-later.
+* The device tree sources are GPL-2.0 OR MIT, matching upstream MediaTek DTS
+  licensing.

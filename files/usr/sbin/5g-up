@@ -1,0 +1,57 @@
+#!/bin/sh
+# MT5700M-CN (3466:3301) NCM bring-up for NRadio C2000-MAX
+# Built-in eSIM is selected by cpe-sel0=1 (DTB default).
+LOG=/tmp/5g-up.log
+exec >>"$LOG" 2>&1
+echo "=== 5g-up start $(cat /proc/sys/kernel/random/boot_id) ==="
+
+at_cmd() {
+	local cmd="$1" f="/tmp/at.$$" n=0
+	: >"$f"
+	cat /dev/ttyUSB1 >"$f" 2>/dev/null &
+	local p=$!
+	sleep 1
+	printf '%s\r' "$cmd" >/dev/ttyUSB1 2>/dev/null
+	while [ "$n" -lt 8 ]; do
+		grep -qE '(^|[[:space:]])(OK|ERROR|\+CME ERROR)' "$f" 2>/dev/null && break
+		sleep 1; n=$((n+1))
+	done
+	kill "$p" 2>/dev/null
+	wait "$p" 2>/dev/null
+	echo "--- $cmd"
+	tr -d '\r' <"$f" | grep -v '^$'
+	rm -f "$f"
+}
+
+# Built-in eSIM (esimcard1) and modem power
+[ -e /sys/class/gpio/cpe-sel0/value ] && echo 1 >/sys/class/gpio/cpe-sel0/value
+[ -e /sys/class/gpio/cpe-pwr/value ] && echo 1 >/sys/class/gpio/cpe-pwr/value
+
+i=0
+while { [ ! -c /dev/ttyUSB1 ] || [ ! -e /sys/class/net/eth1 ]; } && [ "$i" -lt 90 ]; do
+	sleep 1; i=$((i+1))
+done
+if [ ! -c /dev/ttyUSB1 ]; then
+	echo "ERROR: /dev/ttyUSB1 not present after 90s"
+	exit 1
+fi
+
+at_cmd 'ATE0'
+at_cmd 'AT+CFUN=1'
+
+# Auto-dial profile: enabled, USB mode, IPv4v6, APN, no auth
+at_cmd 'AT^SETAUTODIAL=1,2,"IPV4V6","cmiot5g","","",0'
+at_cmd 'AT^NDISDUP=1,1'
+
+i=0
+while [ "$(cat /sys/class/net/eth1/carrier 2>/dev/null)" != 1 ] && [ "$i" -lt 60 ]; do
+	sleep 1; i=$((i+1))
+done
+echo "carrier=$(cat /sys/class/net/eth1/carrier 2>/dev/null) after ${i}s"
+[ "$(cat /sys/class/net/eth1/carrier 2>/dev/null)" = 1 ] || exit 1
+
+ifup wan
+sleep 2
+ip addr show eth1
+ip route
+echo "=== 5g-up done ==="

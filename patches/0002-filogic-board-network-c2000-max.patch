@@ -1,0 +1,10 @@
+--- a/target/linux/mediatek/filogic/base-files/etc/board.d/02_network
++++ b/target/linux/mediatek/filogic/base-files/etc/board.d/02_network
+@@ -146,6 +146,7 @@
+ 	bananapi,bpi-r3-mini|\
+ 	edgecore,eap111|\
+ 	hiveton,h5000m|\
++	nradio,c2000-max|\
+ 	huasifei,wh3000-emmc|\
+ 	huasifei,wh3000-pro-emmc|\
+ 	huasifei,wh3000-pro-nand|\

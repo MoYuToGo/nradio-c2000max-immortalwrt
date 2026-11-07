@@ -1,0 +1,28 @@
+--- a/target/linux/mediatek/image/filogic.mk
++++ b/target/linux/mediatek/image/filogic.mk
+@@ -1922,6 +1922,25 @@
+ endef
+ TARGET_DEVICES += hiveton_h5000m
+ 
++define Device/nradio_c2000-max
++  DEVICE_VENDOR := NRadio
++  DEVICE_MODEL := C2000-MAX
++  DEVICE_DTS := mt7987a-nradio-c2000-max
++  DEVICE_DTS_DIR := ../dts
++  DEVICE_PACKAGES := kmod-hwmon-pwmfan kmod-usb3 mt7987-2p5g-phy-firmware \
++	kmod-mt7996e kmod-mt7990-firmware \
++	kmod-usb-net-cdc-ncm kmod-usb-serial-option comgt
++  SUPPORTED_DEVICES += nradio,c2000-max
++  KERNEL_LOADADDR := 0x40080000
++  KERNEL := kernel-bin | lzma
++  IMAGES := sysupgrade.itb
++  IMAGE_SIZE := 29800k
++  IMAGE/sysupgrade.itb := append-kernel | \
++	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-with-rootfs | \
++	pad-rootfs | check-size | append-metadata
++endef
++TARGET_DEVICES += nradio_c2000-max
++
+ define Device/huasifei_wh3000-emmc
+   DEVICE_VENDOR := Huasifei
+   DEVICE_MODEL := WH3000 eMMC

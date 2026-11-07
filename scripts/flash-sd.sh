@@ -1,0 +1,53 @@
+#!/bin/sh
+# Write the generated image to an SD card.
+#
+#   sudo ./scripts/flash-sd.sh /dev/sdX [image]
+#
+# Only ever writes to the given block device; it refuses non-removable
+# devices, the device holding / or /home, and anything smaller than the image.
+set -eu
+
+REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+OUT=${OUT:-$REPO_DIR/out}
+IMG=${2:-$OUT/nradio_c2000-max-SD_25.12-wifi.img}
+DEV=${1:-}
+
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+[ -n "$DEV" ] || die "usage: $0 /dev/sdX [image]"
+[ -b "$DEV" ] || die "$DEV is not a block device"
+[ -f "$IMG" ] || die "image not found: $IMG"
+[ "$(id -u)" = 0 ] || die "run as root (sudo)"
+
+DEV=$(readlink -f "$DEV")
+BASE=$(basename "$DEV")
+
+# refuse the disk that carries the running system
+for m in / /home /boot; do
+	[ -d "$m" ] || continue
+	src=$(findmnt -no SOURCE "$m" 2>/dev/null || true)
+	[ -n "$src" ] || continue
+	parent=$(basename "$(lsblk -no PKNAME "$src" 2>/dev/null || echo "")" 2>/dev/null || true)
+	if [ "$parent" = "$BASE" ]; then
+		die "$DEV holds $m - refusing to overwrite the running system"
+	fi
+done
+
+[ "$(cat "/sys/block/$BASE/removable" 2>/dev/null || echo 0)" = 1 ] || \
+	die "$DEV is not removable; refusing to write"
+
+SECTORS=$(cat "/sys/block/$BASE/size")
+IMG_SECTORS=$(( ($(stat -c %s "$IMG") + 511) / 512 ))
+[ "$SECTORS" -ge "$IMG_SECTORS" ] || die "$DEV too small ($SECTORS < $IMG_SECTORS sectors)"
+
+echo "target : $DEV  ($(cat "/sys/block/$BASE/device/model" 2>/dev/null || echo '?'), $((SECTORS * 512 / 1000000)) MB)"
+echo "image  : $IMG ($((IMG_SECTORS * 512 / 1000000)) MB)"
+printf "type YES to continue: "
+read -r ans
+[ "$ans" = "YES" ] || die "aborted"
+
+dd if="$IMG" of="$DEV" bs=4M conv=fsync status=progress
+sync
+sgdisk -e "$DEV" >/dev/null 2>&1 || true
+blockdev --flushbufs "$DEV" 2>/dev/null || true
+echo "done - power off, insert the card and boot"
