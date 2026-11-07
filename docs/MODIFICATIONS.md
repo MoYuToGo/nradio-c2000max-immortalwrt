@@ -35,7 +35,9 @@
 | `target/linux/mediatek/dts/mt7987a-nradio-c2000-max.dts` | 规范构建（NAND/sysupgrade）用 |
 | `target/linux/mediatek/dts/mt7987a-nradio-c2000-max-sd.dts` | **SD 启动实际使用** |
 
-对应 `patches/0004`。
+对应 `patches/0004`。默认构建里 DTS 的 `&fan` / `&pwm` 是 `disabled`——
+板上只有 PWM 风扇接口、出厂不带风扇。`patches/optional/0005-dts-enable-pwm-fan.patch`
+只把这两个节点改回 `okay`，仅在 `--with-pwmfan` 时应用。
 
 ### 1.3 构建配置
 
@@ -71,6 +73,7 @@ mac80211/cfg80211 来自 backports **6.18.55**，都不产生内核树补丁。
 | `mt7990@0,0` | `nvmem-cells=<&eeprom_factory_0>` | 使用板上校准数据 |
 | `chosen/bootargs` | 含 **`clk_ignore_unused`**、`root=PARTLABEL=rootfs` | 见下 |
 | `gpio-hog` | `cpe-pwr`(49)、`cpe-sel0`(48)、`fan-hw`(5) | 替代原厂 `gpio-export` |
+| `&fan` / `&pwm` | `disabled`（默认） | 只有风扇接口、没有风扇；`--with-pwmfan` 打开 |
 
 原厂 DTB 只有 4 个时钟（缺 `pextp_clk`）。用它启动时系统能跑、LAN/5G 正常，
 但只要 `mt7996e` 下载 ROM patch，芯片就会断开 PCIe（`RxErr` → `SDES`），
@@ -122,13 +125,18 @@ squashfs 参数必须是：
 |---|---|
 | `etc/config/network` | LAN = `br-lan`（ports `eth0`）；WAN = `eth1`（NCM）；LAN MAC `<mac>` |
 | `etc/uci-defaults/99-c2000-network` | 首次启动重建 network/dhcp（含 IPv6 中继） |
-| `etc/config/wireless` | 2.4G `EHT40`/ch7/`noscan 1`、5G `EHT160`/ch36、`country US`、开放；另加 `ImmortalWrt-7`（SAE，`mlo 1`） |
+| `etc/uci-defaults/98-c2000-firewall` | 首次启动关闭 `flow_offloading_hw`（USB WAN 下无效，见 `docs/HNAT.md`） |
+| `etc/config/wireless` | 2.4G（SSID `ImmortalWrt-2.4G`，`EHT40`/ch7/`noscan 1`）、5G（`ImmortalWrt-5G`，`EHT160`/ch36），`country US`，开放；不带 MLO 热点 |
 | `etc/config/dhcp` | LAN DHCP 100–249/12h；LAN/WAN 走 IPv6 中继（`ra/dhcpv6/ndp=relay` + `master`） |
 | `usr/sbin/5g-up` + `etc/init.d/5g-up` | MT5700M-CN 拨号（`AT^SETAUTODIAL` / `AT^NDISDUP`） |
 | `etc/rc.d/S995g-up` | 开机启用上述脚本（符号链接） |
 
 包清单没有新增非主线包：`kmod-mt7996e`、`kmod-mt7990-firmware`、`wpad-openssl`、
 `iw`、`kmod-fs-f2fs`、`f2fs-tools` 都是主线已有包。
+
+默认设备包**不含** `kmod-hwmon-pwmfan`：`--with-pwmfan` 会在 `.config` 里补上
+`configs/pwmfan.config` 的内容（`CONFIG_PACKAGE_kmod-hwmon-pwmfan=y`），
+并应用 `patches/optional/` 里的 DTS 补丁。
 
 ---
 

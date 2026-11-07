@@ -68,7 +68,10 @@ SD 启动只读这些分区，不写。
 | `cpe-sel0` | 48 | 内置 eSIM 选择，输出高 |
 | `fan-hw` | 5 | 风扇，输出低 |
 
-风扇由 `kmod-hwmon-pwmfan` 管理，DTS 里有 `pwm-fan` 节点。
+`fan-hw` 是风扇的硬件控制线（原厂用它做常转/温控切换）。板上只有 4-pin PWM
+风扇**接口**，出厂**不带风扇**，所以默认镜像里没有 `kmod-hwmon-pwmfan`，
+DTS 的 `&fan` / `&pwm` 也是 `disabled`。自己装风扇后用
+`./scripts/build.sh --with-pwmfan` 构建即可启用（见 README）。
 
 ## 网口与命名对照
 

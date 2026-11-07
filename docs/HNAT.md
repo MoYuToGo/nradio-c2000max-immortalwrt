@@ -10,14 +10,14 @@
 | 主线 PPE | 有，内建在 `mtk_soc_eth`（`mtk_ppe`、`mtk_flow_offload_*`、`mtk_eth_setup_tc`） |
 | debugfs | `/sys/kernel/debug/ppe0`、`ppe1`（16384 条表项/块） |
 | WED | 内核编译了 `CONFIG_NET_MEDIATEK_SOC_WED=y`，但 mt76 侧 `wed_enable=N`，未启用 |
-| 默认开关 | `/etc/config/firewall`：`flow_offloading=1`、`flow_offloading_hw=1` |
+| 默认开关 | `flow_offloading=1`、`flow_offloading_hw=0`（由 `files/etc/uci-defaults/98-c2000-firewall` 在首次启动时写入） |
 
-也就是说，下发的镜像里硬件卸载是**打开**的，nft 也生成了带 `flags offload` 的
-flowtable，但……
+也就是说，下发的镜像默认就**关掉**了硬件卸载：USB WAN 下它不会产出可用表项，
+只会为每条流多建一条 PPE 记录。软件卸载保持开启，那才是真正生效的部分。
 
 ## 2. 实测：硬件卸载从未绑定
 
-60 秒采样（手机/平板在产生流量）：
+下面是 `flow_offloading_hw=1`（打开）时 60 秒的采样结果（手机/平板在产生流量）：
 
 ```
 20:28:23 bind0=0 bind1=0 all1=9  ct_off=42  ct_hw=5
@@ -71,10 +71,11 @@ conntrack/NAT/路由/桥查找），而不是纯硬件转发。主线没有这�
 ## 5. 建议
 
 - 保留软件流卸载（默认已开），IPv4/IPv6 都覆盖，是唯一实际生效的加速。
-- 可以关掉无效的硬件卸载，省掉每条流建 PPE 表项的开销：
+- 硬件卸载默认已关闭（`files/etc/uci-defaults/98-c2000-firewall`），
+  省掉每条流建 PPE 表项的开销。确实要用时再打开：
 
   ```sh
-  uci set firewall.@defaults[0].flow_offloading_hw='0'
+  uci set firewall.@defaults[0].flow_offloading_hw='1'
   uci commit firewall && /etc/init.d/firewall restart
   ```
 

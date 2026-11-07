@@ -146,13 +146,13 @@
 +
 +&fan {
 +	pwms = <&pwm 1 40000 0>;
-+	status = "okay";
++	status = "disabled";	/* no fan fitted by default; build with --with-pwmfan */
 +};
 +
 +&pwm {
 +	pinctrl-names = "default";
 +	pinctrl-0 = <&pwm_fan_pins>;
-+	status = "okay";
++	status = "disabled";	/* only used by the optional fan */
 +};
 +
 +&pio {
@@ -313,7 +313,7 @@
 +};
 --- /dev/null
 +++ b/target/linux/mediatek/dts/mt7987a-nradio-c2000-max-sd.dts
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,308 @@
 +// SPDX-License-Identifier: (GPL-2.0 OR MIT)
 +/*
 + * NRadio C2000-MAX (WT9303)
@@ -350,7 +350,12 @@
 +	};
 +
 +	chosen {
-+		bootargs = "console=ttyS0,115200n1 earlycon=uart8250,mmio32,0x11000000 pci=pcie_bus_perf root=PARTLABEL=rootfs rootwait rootfstype=squashfs,f2fs";
++		/*
++		 * clk_ignore_unused: without it the kernel hangs in
++		 * clk_disable_unused() on this board.  It is required for the
++		 * PCIe pextp clock used by the MT7990/MT7993 WiFi chip.
++		 */
++		bootargs = "console=ttyS0,115200n1 earlycon=uart8250,mmio32,0x11000000 pci=pcie_bus_perf clk_ignore_unused root=PARTLABEL=rootfs rootwait rootfstype=squashfs,f2fs";
 +		stdout-path = "serial0:115200n8";
 +		u-boot,bootconf = "config-1";
 +	};
@@ -458,13 +463,13 @@
 +
 +&fan {
 +	pwms = <&pwm 1 40000 0>;
-+	status = "okay";
++	status = "disabled";	/* no fan fitted by default; build with --with-pwmfan */
 +};
 +
 +&pwm {
 +	pinctrl-names = "default";
 +	pinctrl-0 = <&pwm_fan_pins>;
-+	status = "okay";
++	status = "disabled";	/* only used by the optional fan */
 +};
 +
 +&pio {

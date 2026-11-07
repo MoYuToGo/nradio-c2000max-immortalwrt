@@ -1,0 +1,36 @@
+--- a/target/linux/mediatek/dts/mt7987a-nradio-c2000-max.dts
++++ b/target/linux/mediatek/dts/mt7987a-nradio-c2000-max.dts
+@@ -143,13 +143,13 @@
+ 
+ &fan {
+ 	pwms = <&pwm 1 40000 0>;
+-	status = "disabled";	/* no fan fitted by default; build with --with-pwmfan */
++	status = "okay";	/* fan fitted: built with --with-pwmfan */
+ };
+ 
+ &pwm {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&pwm_fan_pins>;
+-	status = "disabled";	/* only used by the optional fan */
++	status = "okay";	/* fan fitted: built with --with-pwmfan */
+ };
+ 
+ &pio {
+--- a/target/linux/mediatek/dts/mt7987a-nradio-c2000-max-sd.dts
++++ b/target/linux/mediatek/dts/mt7987a-nradio-c2000-max-sd.dts
+@@ -147,13 +147,13 @@
+ 
+ &fan {
+ 	pwms = <&pwm 1 40000 0>;
+-	status = "disabled";	/* no fan fitted by default; build with --with-pwmfan */
++	status = "okay";	/* fan fitted: built with --with-pwmfan */
+ };
+ 
+ &pwm {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&pwm_fan_pins>;
+-	status = "disabled";	/* only used by the optional fan */
++	status = "okay";	/* fan fitted: built with --with-pwmfan */
+ };
+ 
+ &pio {

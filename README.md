@@ -40,15 +40,23 @@ sudo pacman -S base-devel git python rsync unzip gawk wget ncurses openssl \
 make                  # 固件 + SD 镜像
 make -j8              # 限制并行度
 make firmware         # 只编固件（不打包 SD 镜像）
+make with-pwmfan      # 启用可选 PWM 风扇后再构建
 JOBS=8 ./scripts/build.sh
+./scripts/build.sh --with-pwmfan
 ```
+
+默认构建**不包含** `kmod-hwmon-pwmfan`，DTS 里的 `&fan` / `&pwm` 也是
+`disabled`：这台机器只有 4-pin PWM 风扇**接口**，出厂没装风扇。自己加装风扇后
+用 `--with-pwmfan`（或 `make with-pwmfan`）构建，会额外应用
+`patches/optional/0005-dts-enable-pwm-fan.patch` 并启用该内核模块。
 
 脚本会依次完成：
 
 1. 按固定提交 `3682a14` 拉取 ImmortalWrt（浅克隆，可复现）；
 2. 更新/安装 feeds（packages、luci，均为 `openwrt-25.12` 分支）；
-3. 应用 `patches/` 里的 4 个板级补丁；
-4. 把 `files/` 覆盖到 rootfs（网络/无线/5G 拨号脚本）；
+3. 应用 `patches/` 里的 4 个板级补丁（`--with-pwmfan` 时再加
+   `patches/optional/` 里的风扇补丁）；
+4. 把 `files/` 覆盖到 rootfs（网络/无线/防火墙默认项/5G 拨号脚本）；
 5. 写入 `configs/config` 并 `make defconfig`；
 6. `make -j$JOBS` 编译；
 7. 调用 `scripts/make-sd-image.sh` 生成 SD 镜像。
@@ -115,13 +123,17 @@ sync
 |---|---|
 | LAN | `br-lan` = `eth0` + 两个 AP，`192.168.1.1/24`，DHCP 100–249 |
 | WAN | `eth1`（MT5700M-CN NCM），DHCP + DHCPv6 |
-| Wi-Fi 2.4G | `ImmortalWrt-2G`，ch7，**EHT40**（`noscan 1`），`country US`，开放 |
+| Wi-Fi 2.4G | `ImmortalWrt-2.4G`，ch7，**EHT40**（`noscan 1`），`country US`，开放 |
 | Wi-Fi 5G | `ImmortalWrt-5G`，ch36，**EHT160**（中心 5250），`country US`，开放 |
-| Wi-Fi 7 MLO | `ImmortalWrt-7`，WPA3-SAE / `12345678`，`mlo 1` |
+| 流卸载 | 软件卸载开（`flow_offloading=1`）；硬件卸载**关**（`flow_offloading_hw=0`，USB WAN 下无效） |
+| 风扇 | 默认无（无模块、DTS `disabled`），需要时 `--with-pwmfan` |
 | SSH | `ssh root@192.168.1.1`（空密码） |
 
 IPv6：蜂窝侧只给 WAN 一个 /64、不下发 PD，因此 LAN 使用 **IPv6 中继（NDP 代理）**
 （`ra/dhcpv6/ndp = relay`），客户端直接从运营商 /64 SLAAC 取地址。
+
+需要 MLO / Wi-Fi 7 热点、或想调风扇时，见
+[`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)。
 
 详细说明见 [`docs/MODIFICATIONS.md`](docs/MODIFICATIONS.md)、
 [`docs/HARDWARE.md`](docs/HARDWARE.md)。
@@ -133,8 +145,10 @@ IPv6：蜂窝侧只给 WAN 一个 /64、不下发 PD，因此 LAN 使用 **IPv6 
 ```
 configs/config         完整 .config（与基线提交对应）
 configs/diffconfig     相对默认配置的差异（参考）
+configs/pwmfan.config  --with-pwmfan 时追加到 .config 的内核符号
 patches/               4 个板级补丁：设备注册、board.d、platform.sh、两个 DTS
-files/                 rootfs 覆盖层（network/wireless/dhcp、5G 拨号、首个启动脚本）
+patches/optional/      可选补丁：0005 打开 PWM 风扇（--with-pwmfan）
+files/                 rootfs 覆盖层（网络/无线/dhcp/防火墙、5G 拨号、首个启动脚本）
 sd/gpt-prefix.bin      厂商 GPT 前 34 扇区（分区表模板）
 sd/sd-kernel.its.in    p5 FIT 模板
 sd/pack-sd-image.py    镜像打包脚本
@@ -181,11 +195,10 @@ FIT 里只需要 kernel + DTB（约 14 MB，p5 有 32 MiB）。
 - 只支持到 Wi-Fi 5 的老设备可能拒绝 EHT 信标（`ASSOCIATION_REJECTION`）。
   需要兼容时把 2.4G 改成 `HE20`：`uci set wireless.radio0.htmode='HE20'`。
 - `country` 固定 `US`：CN regdb 在 5150–5250 只允许 80 MHz，160 MHz 需要 US 的 36–64 整段。
-- `option mlo 1` 在本版 wifi-scripts 下每个接口是**单链路 MLD**，不会形成真正的双链路 MLO。
 - 这台设备只有一个物理网口（MT7987 内置 2.5G PHY，`mac@1`），没有第二个 RJ45；
   其他固件里出现的 `eth0`（Airoha EN8811H）在本机是不存在的幽灵口。
-- 蜂窝 USB WAN 下主线 `mtk_ppe` 无法绑定硬件流表，实际只有软件流卸载生效，
-  见 [`docs/HNAT.md`](docs/HNAT.md)。
+- 蜂窝 USB WAN 下主线 `mtk_ppe` 无法绑定硬件流表，实际只有软件流卸载生效；
+  因此默认关闭 `flow_offloading_hw`，见 [`docs/HNAT.md`](docs/HNAT.md)。
 
 ---
 

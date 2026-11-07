@@ -6,6 +6,7 @@
 #
 #   ./scripts/build.sh                 # firmware + SD image
 #   ./scripts/build.sh --firmware-only # stop after the sysupgrade.itb
+#   ./scripts/build.sh --with-pwmfan   # enable the optional 4-pin PWM fan
 #   JOBS=8 ./scripts/build.sh          # limit parallelism
 #   REF=<sha|branch> ./scripts/build.sh
 #
@@ -21,9 +22,10 @@ REF=${REF:-3682a14dd5ec6382af65d7e72b5b415b5f3173a8}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 FIRMWARE_ONLY=0
 NO_FETCH=0
+PWM_FAN=0
 
 usage() {
-	sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
 	exit 0
 }
 
@@ -33,6 +35,7 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--firmware-only) FIRMWARE_ONLY=1 ;;
+	--with-pwmfan) PWM_FAN=1 ;;
 	--no-fetch) NO_FETCH=1 ;;
 	-j) shift; JOBS=$1 ;;
 	-j*) JOBS=${1#-j} ;;
@@ -133,6 +136,21 @@ for p in "$REPO_DIR"/patches/*.patch; do
 	fi
 done
 
+if [ "$PWM_FAN" = 1 ]; then
+	log "enabling optional PWM fan support"
+	for p in "$REPO_DIR"/patches/optional/*.patch; do
+		[ -f "$p" ] || continue
+		if git apply --check "$p" 2>/dev/null; then
+			git apply "$p"
+			log "  $(basename "$p")"
+		elif git apply --reverse --check "$p" 2>/dev/null; then
+			log "  $(basename "$p") (already applied)"
+		else
+			die "patch does not apply: $p"
+		fi
+	done
+fi
+
 # ---------------------------------------------------------------- rootfs overlay
 log "installing rootfs overlay"
 mkdir -p files
@@ -141,6 +159,11 @@ cp -a "$REPO_DIR/files/." files/
 # ----------------------------------------------------------------------- config
 log "writing .config"
 cp "$REPO_DIR/configs/config" .config
+if [ "$PWM_FAN" = 1 ]; then
+	# extra kernel symbols on top of the default .config
+	cat "$REPO_DIR/configs/pwmfan.config" >> .config
+	log "  PWM fan symbols merged into .config"
+fi
 make -s defconfig >/dev/null
 
 # ------------------------------------------------------------------------ build

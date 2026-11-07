@@ -80,9 +80,30 @@ ping -6 -c2 2400:3200::1
 `wifi reload` 时 wifi-scripts 会报这个错误，但 AP 仍能正常起来（本版已知噪声），
 不影响使用。
 
-**`ImmortalWrt-7`（MLO）没有形成双链路**
-本版 wifi-scripts 里每个 `mlo 1` 接口都是单链路 MLD，`iw dev ... station dump`
-不会出现两条链路。这不影响 2G/5G 两个普通 SSID。
+**没有 Wi-Fi 7 / MLO 热点，想自己加**
+默认只配了 2.4G（`ImmortalWrt-2.4G`）和 5G（`ImmortalWrt-5G`）两个普通 AP。
+MLO 在本版 wifi-scripts 里每个接口都是单链路 MLD，实测没有带宽收益，所以没打包。
+要实验的话手动加（两个 radio 各一个、同 SSID、WPA3-SAE + PMF）：
+
+```sh
+for r in radio0 radio1; do
+  s=$(uci add wireless wifi-iface)
+  uci set wireless.$s.device="$r"
+  uci set wireless.$s.network='lan'
+  uci set wireless.$s.mode='ap'
+  uci set wireless.$s.ssid='ImmortalWrt-7'
+  uci set wireless.$s.encryption='sae'
+  uci set wireless.$s.key='12345678'
+  uci set wireless.$s.ieee80211w='2'
+  uci set wireless.$s.mlo='1'
+done
+uci commit wireless && wifi reload
+```
+
+**风扇不转 / 没有风扇设备**
+板上只有 PWM 风扇接口，出厂不带风扇，所以默认镜像里没有 `kmod-hwmon-pwmfan`，
+DTS 的 `&fan`、`&pwm` 也是 `disabled`。自己装了风扇就用
+`./scripts/build.sh --with-pwmfan`（或 `make with-pwmfan`）重新构建。
 
 **蜂窝没有拨号**
 看 `/tmp/5g-up.log`：应能看到 `AT^NDISDUP=1,1` 的 `OK` 和

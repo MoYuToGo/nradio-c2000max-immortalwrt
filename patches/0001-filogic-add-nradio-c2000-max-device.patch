@@ -9,7 +9,7 @@
 +  DEVICE_MODEL := C2000-MAX
 +  DEVICE_DTS := mt7987a-nradio-c2000-max
 +  DEVICE_DTS_DIR := ../dts
-+  DEVICE_PACKAGES := kmod-hwmon-pwmfan kmod-usb3 mt7987-2p5g-phy-firmware \
++  DEVICE_PACKAGES := kmod-usb3 mt7987-2p5g-phy-firmware \
 +	kmod-mt7996e kmod-mt7990-firmware \
 +	kmod-usb-net-cdc-ncm kmod-usb-serial-option comgt
 +  SUPPORTED_DEVICES += nradio,c2000-max
