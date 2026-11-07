@@ -14,14 +14,6 @@ uci -q batch <<-EOT
 	set network.brlan.name='br-lan'
 	set network.brlan.type='bridge'
 	add_list network.brlan.ports='eth0'
-	delete network.wan
-	set network.wan=interface
-	set network.wan.device='eth1'
-	set network.wan.proto='dhcp'
-	delete network.wan6
-	set network.wan6=interface
-	set network.wan6.device='eth1'
-	set network.wan6.proto='dhcpv6'
 	set dhcp.lan.interface='lan'
 	set dhcp.lan.start='100'
 	set dhcp.lan.limit='150'
@@ -31,14 +23,6 @@ uci -q batch <<-EOT
 	set dhcp.lan.ra='relay'
 	set dhcp.lan.ndp='relay'
 	set dhcp.lan.ra_slaac='1'
-	delete dhcp.wan
-	set dhcp.wan=dhcp
-	set dhcp.wan.interface='wan'
-	set dhcp.wan.ignore='1'
-	set dhcp.wan.master='1'
-	set dhcp.wan.ra='relay'
-	set dhcp.wan.dhcpv6='relay'
-	set dhcp.wan.ndp='relay'
 	commit network
 	commit dhcp
 EOT

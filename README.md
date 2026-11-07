@@ -14,7 +14,8 @@ make
 
 - 基线：ImmortalWrt `openwrt-25.12` @ `3682a14`（Linux **6.12.112**）
 - Wi-Fi：MT7990/MT7993（PCI `14c3:7993`），开源 **mt76**（`kmod-mt7996e` + `kmod-mt7990-firmware`），Wi-Fi 7 / 11be
-- 5G：MT5700M-CN（USB NCM），`AT^NDISDUP` 自动拨号
+- 5G：MT5700M-CN（USB NCM），默认由 **QModem**（`luci-app-qmodem-next`）管理；
+  `--no-qmodem` 可退回原来的简易 `5g-up` 脚本
 - 不含任何闭源 Wi-Fi 驱动，不写路由器闪存
 
 ---
@@ -41,9 +42,22 @@ make                  # 固件 + SD 镜像
 make -j8              # 限制并行度
 make firmware         # 只编固件（不打包 SD 镜像）
 make with-pwmfan      # 启用可选 PWM 风扇后再构建
+make no-qmodem        # 用旧的 5g-up 拨号脚本，不装 QModem
 JOBS=8 ./scripts/build.sh
 ./scripts/build.sh --with-pwmfan
+./scripts/build.sh --no-qmodem
 ```
+
+默认安装 **QModem**（`qmodem` + `luci-app-qmodem-next`，来自
+`github.com/FUjr/QModem` 这个第三方 feed，提交固定在 `configs/qmodem.feed`）。
+它需要联网拉取；网络受限时可以把源码放到本地再用 `src-link`：
+
+```sh
+QMODEM_FEED="src-link qmodem /path/to/QModem" ./scripts/build.sh
+```
+
+`make no-qmodem` 完全不需要这个 feed：不装 QModem，改用 `extras/5g-up/`
+里的简易拨号脚本（也就是以前的默认行为）。
 
 默认构建**不包含** `kmod-hwmon-pwmfan`，DTS 里的 `&fan` / `&pwm` 也是
 `disabled`：这台机器只有 4-pin PWM 风扇**接口**，出厂没装风扇。自己加装风扇后
@@ -53,11 +67,13 @@ JOBS=8 ./scripts/build.sh
 脚本会依次完成：
 
 1. 按固定提交 `3682a14` 拉取 ImmortalWrt（浅克隆，可复现）；
-2. 更新/安装 feeds（packages、luci，均为 `openwrt-25.12` 分支）；
+2. 更新/安装 feeds（packages、luci 为 `openwrt-25.12` 分支；默认再加上
+   固定提交的 qmodem feed）；
 3. 应用 `patches/` 里的 4 个板级补丁（`--with-pwmfan` 时再加
    `patches/optional/` 里的风扇补丁）；
-4. 把 `files/` 覆盖到 rootfs（网络/无线/防火墙默认项/5G 拨号脚本）；
-5. 写入 `configs/config` 并 `make defconfig`；
+4. 把 `files/` 覆盖到 rootfs（网络/无线/防火墙默认项）；`--no-qmodem`
+   时再叠加 `extras/5g-up/`（拨号脚本 + WAN/DHCPv6 默认项）；
+5. 写入 `configs/config`（默认再追加 `configs/qmodem.config`）并 `make defconfig`；
 6. `make -j$JOBS` 编译；
 7. 调用 `scripts/make-sd-image.sh` 生成 SD 镜像。
 
@@ -122,7 +138,8 @@ sync
 | 项 | 值 |
 |---|---|
 | LAN | `br-lan` = `eth0` + 两个 AP，`192.168.1.1/24`，DHCP 100–249 |
-| WAN | `eth1`（MT5700M-CN NCM），DHCP + DHCPv6 |
+| WAN | 默认由 QModem 创建并管理（`eth1`，MT5700M-CN NCM）；`--no-qmodem` 时是 `eth1` 上的 DHCP + DHCPv6 |
+| 蜂窝管理 | 默认 QModem（LuCI 菜单「调制解调器 → QModem」）；`--no-qmodem` 时是 `5g-up` 脚本 |
 | Wi-Fi 2.4G | `ImmortalWrt-2.4G`，ch7，**EHT40**（`noscan 1`），`country US`，开放 |
 | Wi-Fi 5G | `ImmortalWrt-5G`，ch36，**EHT160**（中心 5250），`country US`，开放 |
 | 流卸载 | 软件卸载开（`flow_offloading=1`）；硬件卸载**关**（`flow_offloading_hw=0`，USB WAN 下无效） |
@@ -130,7 +147,9 @@ sync
 | SSH | `ssh root@192.168.1.1`（空密码） |
 
 IPv6：蜂窝侧只给 WAN 一个 /64、不下发 PD，因此 LAN 使用 **IPv6 中继（NDP 代理）**
-（`ra/dhcpv6/ndp = relay`），客户端直接从运营商 /64 SLAAC 取地址。
+（`ra/dhcpv6/ndp = relay`）。默认模式下 QModem 拨通 IPv6 后会自己建 `*v6`
+接口并把它设为 relay master；`--no-qmodem` 时由 `wan6`（dhcpv6）+ `dhcp.wan`
+（master）承担同样的角色。
 
 需要 MLO / Wi-Fi 7 热点、或想调风扇时，见
 [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)。
@@ -146,9 +165,12 @@ IPv6：蜂窝侧只给 WAN 一个 /64、不下发 PD，因此 LAN 使用 **IPv6 
 configs/config         完整 .config（与基线提交对应）
 configs/diffconfig     相对默认配置的差异（参考）
 configs/pwmfan.config  --with-pwmfan 时追加到 .config 的内核符号
+configs/qmodem.config  默认追加到 .config 的 QModem 包选择
+configs/qmodem.feed    QModem feed（git 地址 + 固定提交）
 patches/               4 个板级补丁：设备注册、board.d、platform.sh、两个 DTS
 patches/optional/      可选补丁：0005 打开 PWM 风扇（--with-pwmfan）
-files/                 rootfs 覆盖层（网络/无线/dhcp/防火墙、5G 拨号、首个启动脚本）
+files/                 rootfs 覆盖层（网络/无线/dhcp/防火墙、首个启动脚本）
+extras/5g-up/          --no-qmodem 时叠加的旧拨号脚本与 WAN 默认项
 sd/gpt-prefix.bin      厂商 GPT 前 34 扇区（分区表模板）
 sd/sd-kernel.its.in    p5 FIT 模板
 sd/pack-sd-image.py    镜像打包脚本
@@ -199,6 +221,9 @@ FIT 里只需要 kernel + DTB（约 14 MB，p5 有 32 MiB）。
   其他固件里出现的 `eth0`（Airoha EN8811H）在本机是不存在的幽灵口。
 - 蜂窝 USB WAN 下主线 `mtk_ppe` 无法绑定硬件流表，实际只有软件流卸载生效；
   因此默认关闭 `flow_offloading_hw`，见 [`docs/HNAT.md`](docs/HNAT.md)。
+- 默认镜像装的是 QModem，第一次开机要在 LuCI 里扫描模组并填写 APN
+  （本项目测试用的中国移动物联网卡是 `cmiot5g`）；它不会像 `5g-up` 那样
+  开机自动发 `AT^NDISDUP`。想开箱即用就用 `--no-qmodem`。
 
 ---
 

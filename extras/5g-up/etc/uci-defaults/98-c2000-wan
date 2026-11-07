@@ -1,0 +1,28 @@
+#!/bin/sh
+# Legacy uplink, built with --no-qmodem: the MT5700M-CN exposes a plain
+# NCM netdev (eth1), so once 5g-up has issued AT^NDISDUP a DHCP/DHCPv6
+# client on eth1 is all that is needed.
+# The default (QModem) image has no static WAN; QModem creates and owns
+# the modem interface itself.
+
+uci -q batch <<-EOT
+	delete network.wan
+	set network.wan=interface
+	set network.wan.device='eth1'
+	set network.wan.proto='dhcp'
+	delete network.wan6
+	set network.wan6=interface
+	set network.wan6.device='eth1'
+	set network.wan6.proto='dhcpv6'
+	delete dhcp.wan
+	set dhcp.wan=dhcp
+	set dhcp.wan.interface='wan'
+	set dhcp.wan.ignore='1'
+	set dhcp.wan.master='1'
+	set dhcp.wan.ra='relay'
+	set dhcp.wan.dhcpv6='relay'
+	set dhcp.wan.ndp='relay'
+	commit network
+	commit dhcp
+EOT
+exit 0

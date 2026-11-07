@@ -34,7 +34,7 @@
 
 ```
 eth0  mtk_soc_eth (mac@1)  → br-lan
-eth1  cdc_ncm (USB)        → wan
+eth1  cdc_ncm (USB)        → 默认由 QModem 建接口（--no-qmodem 时是 wan）
 ```
 
 驱动限制（`mtk_ppe_offload.c: mtk_flow_set_output_device()`）：

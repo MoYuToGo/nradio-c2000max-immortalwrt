@@ -8,11 +8,13 @@
 ## 一句话总结
 
 主线已经包含 MT7987、MT7990（mt76）、MT5700M（cdc_ncm）所需的全部支持。
-本适配**没有新增内核补丁、内核驱动或第三方软件包**，只增加了：
+本适配**没有新增内核补丁**，只是把主线已有的内核模块按需打开。相对主线增加了：
 
 1. 一个板级 device profile 和两个 DTS（`mt7987a-nradio-c2000-max{,-sd}.dts`）；
-2. rootfs 默认配置（网桥、双频 AP、5G 拨号、IPv6 中继）；
-3. SD 双系统打包方式（p5 kernel FIT + p6 squashfs/f2fs）。
+2. rootfs 默认配置（网桥、双频 AP、防火墙、IPv6 中继）；
+3. 默认安装第三方 **QModem** 套件（`qmodem` + `luci-app-qmodem-next`）；
+   `--no-qmodem` 时改用 `extras/5g-up/` 里的简易拨号脚本；
+4. SD 双系统打包方式（p5 kernel FIT + p6 squashfs/f2fs）。
 
 ---
 
@@ -44,6 +46,9 @@
 `configs/config` 是完整的 `.config`，相对主线默认值只多出 f2fs 工具支持与
 设备默认包（`kmod-mt7996e`、`kmod-mt7990-firmware`、`wpad-openssl` 等，
 均为主线已有包）。`configs/diffconfig` 是同一份差异的精简形式。
+
+默认构建会在其后追加 `configs/qmodem.config`（QModem 包选择），并额外拉取
+`configs/qmodem.feed` 里的第三方 feed；`--no-qmodem` 两者都不使用。
 
 ---
 
@@ -123,16 +128,29 @@ squashfs 参数必须是：
 
 | 文件 | 内容 |
 |---|---|
-| `etc/config/network` | LAN = `br-lan`（ports `eth0`）；WAN = `eth1`（NCM）；LAN MAC `<mac>` |
-| `etc/uci-defaults/99-c2000-network` | 首次启动重建 network/dhcp（含 IPv6 中继） |
+| `etc/config/network` | LAN = `br-lan`（ports `eth0`），LAN MAC `<mac>`；不含 WAN（默认由 QModem 建） |
+| `etc/uci-defaults/99-c2000-network` | 首次启动重建 LAN/bridge 与 DHCP、IPv6 中继 |
 | `etc/config/firewall` | 基线默认值 + `flow_offloading_hw=0`（USB WAN 下无效，见 `docs/HNAT.md`）；整份文件只有这一行与上游不同，升基线时需同步 |
 | `etc/config/wireless` | 2.4G（SSID `ImmortalWrt-2.4G`，`EHT40`/ch7/`noscan 1`）、5G（`ImmortalWrt-5G`，`EHT160`/ch36），`country US`，开放；不带 MLO 热点 |
-| `etc/config/dhcp` | LAN DHCP 100–249/12h；LAN/WAN 走 IPv6 中继（`ra/dhcpv6/ndp=relay` + `master`） |
+| `etc/config/dhcp` | LAN DHCP 100–249/12h；LAN 走 IPv6 中继（`ra/dhcpv6/ndp=relay`） |
+
+`extras/5g-up/`（只在 `--no-qmodem` 时叠加）：
+
+| 文件 | 内容 |
+|---|---|
 | `usr/sbin/5g-up` + `etc/init.d/5g-up` | MT5700M-CN 拨号（`AT^SETAUTODIAL` / `AT^NDISDUP`） |
 | `etc/rc.d/S995g-up` | 开机启用上述脚本（符号链接） |
+| `etc/uci-defaults/98-c2000-wan` | 建立 `wan`（eth1 DHCP）/`wan6`（DHCPv6）/`dhcp.wan` relay master |
 
-包清单没有新增非主线包：`kmod-mt7996e`、`kmod-mt7990-firmware`、`wpad-openssl`、
-`iw`、`kmod-fs-f2fs`、`f2fs-tools` 都是主线已有包。
+内核对 Wi-Fi/5G 的支持仍全部来自主线：`kmod-mt7996e`、`kmod-mt7990-firmware`、
+`kmod-usb-net-cdc-ncm`、`kmod-usb-serial-option`、`kmod-fs-f2fs` 等。
+
+**QModem**（默认安装）来自 `github.com/FUjr/QModem`，提交固定在
+`configs/qmodem.feed`；它是一组 shell + LuCI(JS) + 少量 C 小工具，没有闭源组件。
+它把主线已有的 `kmod-usb-serial-qualcomm`、`kmod-usb-wdm`、`kmod-usb-net-cdc-mbim`、
+`kmod-usb-net-rndis`、`kmod-usb-net-huawei-cdc-ncm`、`kmod-usb-net-qmi-wwan`
+等模块打开；我们选的是**主线通用 QMI 驱动**，没有用 QModem 自带的厂商
+`qmi_wwan_q`/MHI 内核模块。
 
 默认设备包**不含** `kmod-hwmon-pwmfan`：`--with-pwmfan` 会在 `.config` 里补上
 `configs/pwmfan.config` 的内容（`CONFIG_PACKAGE_kmod-hwmon-pwmfan=y`），
@@ -159,6 +177,6 @@ squashfs 参数必须是：
 
 - 没有修改/写入路由器 **SPI NOR**（BL2、u-boot-env、Factory、bdinfo、FIP 全部未动）；
 - 没有使用任何**闭源 Wi-Fi 驱动**（`mt_wifi.ko` / `mt7993.ko` / `mtk_pci.ko` 均未使用）；
-- 没有新增内核补丁，没有改内核配置项；
+- 没有新增内核补丁（只把主线已有的 kmod 打开，QModem 用的也是主线驱动）；
 - 没有改 U-Boot 环境变量（`boot_from_sd` 是原有设置）；
 - 没有动 5G 模组固件，只通过 AT 命令拨号。

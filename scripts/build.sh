@@ -7,6 +7,7 @@
 #   ./scripts/build.sh                 # firmware + SD image
 #   ./scripts/build.sh --firmware-only # stop after the sysupgrade.itb
 #   ./scripts/build.sh --with-pwmfan   # enable the optional 4-pin PWM fan
+#   ./scripts/build.sh --no-qmodem     # legacy 5g-up dialer instead of QModem
 #   JOBS=8 ./scripts/build.sh          # limit parallelism
 #   REF=<sha|branch> ./scripts/build.sh
 #
@@ -23,6 +24,7 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 FIRMWARE_ONLY=0
 NO_FETCH=0
 PWM_FAN=0
+QMODEM=1
 
 usage() {
 	sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
@@ -36,6 +38,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--firmware-only) FIRMWARE_ONLY=1 ;;
 	--with-pwmfan) PWM_FAN=1 ;;
+	--no-qmodem) QMODEM=0 ;;
 	--no-fetch) NO_FETCH=1 ;;
 	-j) shift; JOBS=$1 ;;
 	-j*) JOBS=${1#-j} ;;
@@ -116,11 +119,26 @@ cd "$SRC"
 
 # ------------------------------------------------------------------------ feeds
 cp "$REPO_DIR/configs/feeds.conf" feeds.conf
+if [ "$QMODEM" = 1 ]; then
+	if [ -n "${QMODEM_FEED:-}" ]; then
+		echo "$QMODEM_FEED" >> feeds.conf
+	else
+		cat "$REPO_DIR/configs/qmodem.feed" >> feeds.conf
+	fi
+fi
+
 if [ ! -d feeds/packages ] || [ ! -d feeds/luci ]; then
 	log "updating feeds"
 	./scripts/feeds update -a
 	log "installing feeds"
 	./scripts/feeds install -a
+fi
+
+if [ "$QMODEM" = 1 ] && [ ! -d feeds/qmodem ]; then
+	log "updating qmodem feed"
+	./scripts/feeds update qmodem
+	log "installing qmodem packages"
+	./scripts/feeds install -a -p qmodem
 fi
 
 # ---------------------------------------------------------------------- patches
@@ -155,10 +173,19 @@ fi
 log "installing rootfs overlay"
 mkdir -p files
 cp -a "$REPO_DIR/files/." files/
+if [ "$QMODEM" = 0 ]; then
+	log "installing legacy 5g-up overlay"
+	cp -a "$REPO_DIR/extras/5g-up/." files/
+fi
 
 # ----------------------------------------------------------------------- config
 log "writing .config"
 cp "$REPO_DIR/configs/config" .config
+if [ "$QMODEM" = 1 ]; then
+	# QModem stack on top of the base config
+	cat "$REPO_DIR/configs/qmodem.config" >> .config
+	log "  QModem symbols merged into .config"
+fi
 if [ "$PWM_FAN" = 1 ]; then
 	# extra kernel symbols on top of the default .config
 	cat "$REPO_DIR/configs/pwmfan.config" >> .config

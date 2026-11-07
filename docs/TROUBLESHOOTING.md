@@ -105,6 +105,13 @@ uci commit wireless && wifi reload
 DTS 的 `&fan`、`&pwm` 也是 `disabled`。自己装了风扇就用
 `./scripts/build.sh --with-pwmfan`（或 `make with-pwmfan`）重新构建。
 
-**蜂窝没有拨号**
+**蜂窝没有拨号（默认 QModem 镜像）**
+QModem 不会开机自动发 `AT^NDISDUP`，需要在 LuCI「调制解调器 → QModem」里扫描模组、
+确认 AT 端口（`/dev/ttyUSB1` 一带）和数据接口（`eth1`），然后填 APN
+（本项目测试卡是 `cmiot5g`）、PDP 类型 `IPv4/IPv6`，再启用拨号。
+排查顺序：`logread -e qmodem`、`/etc/init.d/qmodem_init status`、
+`ubus list | grep qmodem`，以及 `ip link show eth1` 看 NCM 网卡是否枚举。
+
+**蜂窝没有拨号（`--no-qmodem` 镜像）**
 看 `/tmp/5g-up.log`：应能看到 `AT^NDISDUP=1,1` 的 `OK` 和
 `carrier=1`。若 `/dev/ttyUSB1` 不存在，等模组枚举（脚本最多等 90 秒）。
