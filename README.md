@@ -14,9 +14,13 @@ make
 
 - 基线：ImmortalWrt `openwrt-25.12` @ `3682a14`（Linux **6.12.112**）
 - Wi-Fi：MT7990/MT7993（PCI `14c3:7993`），开源 **mt76**（`kmod-mt7996e` + `kmod-mt7990-firmware`），Wi-Fi 7 / 11be
-- 5G：MT5700M-CN（USB NCM），默认由 **QModem**（`luci-app-qmodem-next`）管理；
-  `--no-qmodem` 可退回原来的简易 `5g-up` 脚本
-- 不含任何闭源 Wi-Fi 驱动，不写路由器闪存
+- 5G：MT5700M-CN（USB NCM），四套**互斥**的拨号/管理方案（`MODEM_MANAGER=`）：
+  **QModem**（默认）、**luci-app-mt5700**、**luci-app-5gmodem**、
+  **simple**（原来的 `5g-up` 脚本）
+- 变体是**可组合的轴**（模组 × Wi-Fi × 风扇），不是写死的方案列表：
+  加一套方案、换一种 Wi-Fi 驱动都只需加目录，见
+  [`docs/VARIANTS.md`](docs/VARIANTS.md)
+- 默认镜像不含任何闭源 Wi-Fi 驱动，不写路由器闪存
 
 ---
 
@@ -26,7 +30,7 @@ make
 
 ```sh
 # Debian / Ubuntu
-sudo apt install build-essential git python3 rsync unzip gawk wget file \
+sudo apt install build-essential git python3 perl rsync unzip gawk wget file \
      libncurses-dev libssl-dev zlib1g-dev f2fs-tools squashfs-tools \
      device-tree-compiler u-boot-tools
 
@@ -38,47 +42,102 @@ sudo pacman -S base-devel git python rsync unzip gawk wget ncurses openssl \
 ### 一键构建
 
 ```sh
-make                  # 固件 + SD 镜像
-make -j8              # 限制并行度
-make firmware         # 只编固件（不打包 SD 镜像）
-make with-pwmfan      # 启用可选 PWM 风扇后再构建
-make no-qmodem        # 用旧的 5g-up 拨号脚本，不装 QModem
+make                              # qmodem + mt76（默认）+ 固件 + SD 镜像
+make variants                     # 列出三个轴上可用的变体
+make MODEM_MANAGER=mt5700         # 换蜂窝栈：luci-app-mt5700
+make MODEM_MANAGER=5gmodem        # 换蜂窝栈：luci-app-5gmodem
+make MODEM_MANAGER=simple         # 换蜂窝栈：旧的 5g-up 脚本
+make PWM_FAN=1                    # 启用可选 PWM 风扇后再构建
+make MODEM_MANAGER=simple PWM_FAN=1   # 变量可以自由组合
+make -j8                          # 限制并行度
+make firmware                     # 只编固件（不打包 SD 镜像）
+make prepare MODEM_MANAGER=mt5700 # 只解析/校验变体，不编译（换方案时先跑它）
 JOBS=8 ./scripts/build.sh
-./scripts/build.sh --with-pwmfan
-./scripts/build.sh --no-qmodem
+./scripts/build.sh --modem=mt5700 --wifi=mt76 --with-pwmfan
 ```
 
-默认安装 **QModem**（`qmodem` + `luci-app-qmodem-next`，来自
-`github.com/FUjr/QModem` 这个第三方 feed，提交固定在 `configs/qmodem.feed`）。
-它需要联网拉取；网络受限时可以把源码放到本地再用 `src-link`：
+变体**只用变量指定**：Makefile 里没有 `make mt5700` / `make with-pwmfan` 这类
+按变体命名的目标（它们已删除）。`MODEM=` 也不再是 make 变量——传了会直接报错并
+提示改用 `MODEM_MANAGER=`，避免「以为换了方案、其实还是默认配置」。
+直接调 `scripts/build.sh` 时，对应的开关是 `--modem=`。
+
+一次构建由三个**正交的轴**拼出来（机制见 [`docs/VARIANTS.md`](docs/VARIANTS.md)）：
+
+| 轴 | 变量 | 取值 | 默认 |
+|---|---|---|---|
+| 蜂窝管理栈 | `MODEM_MANAGER=` | `qmodem` / `mt5700` / `5gmodem` / `simple` | `qmodem` |
+| Wi-Fi 驱动栈 | `WIFI=` | `mt76`（主线）；私有驱动变体尚未接入 | `mt76` |
+| 风扇 | `PWM_FAN=1` | `0` / `1` | `0` |
+
+同一个轴上的变体**互斥**，一次构建只会装一套：`build.sh` 会把未选中变体的包
+全部写成 `# ... is not set`，`defconfig` 之后再**正向校验**（选中的包必须都在）
+和**负向校验**（其它变体的包必须都不在）。互斥符号由变体目录自动生成，
+不需要手工维护，也不会因为漏写一行而静默串味。
+
+| `MODEM_MANAGER=` | 软件包 | 来源 | 说明 |
+|---|---|---|---|
+| `qmodem`（默认） | `qmodem` + `luci-app-qmodem-next` | `github.com/FUjr/QModem`，提交固定在同目录的 `qmodem.feed` | 通用 QModem 套件，首次开机要在 LuCI 里扫描模组、填 APN |
+| `mt5700` | `luci-app-mt5700` | `github.com/LianXia233/luci-app-mt5700`，提交固定在 `mt5700.feed` | MT5700M 专用；Rust 后端启用自动拨号/接口与防火墙自愈 |
+| `5gmodem` | `luci-app-5gmodem` | `github.com/fildunsky/luci-app-5gmodem`，提交固定在 `5gmodem.feed` | 通用 4G/5G 管理（ModemManager + QMI/MBIM），依赖较多、镜像更大 |
+| `simple` | 无（只用 `overlay/modem/simple/`） | 本仓库脚本 | 原来的 `5g-up`：开机 `AT^NDISDUP` + `eth1` DHCP/DHCPv6 |
+
+`qmodem`、`5gmodem` 通过 OpenWrt feed 拉取；`mt5700` 的上游把包 Makefile 放在
+仓库根目录，`scripts/feeds` 无法索引这种布局，所以 `mt5700.feed` 里用的是
+`src-pkg` 指令，按单包克隆到源码树的 `package/luci-app-mt5700/`（与上游 SDK
+脚本一致）。三个第三方源都需要联网，网络受限时改用本地源码：
 
 ```sh
-QMODEM_FEED="src-link qmodem /path/to/QModem" ./scripts/build.sh
+MODEM_FEED="src-link qmodem /path/to/QModem" ./scripts/build.sh
+MODEM_FEED="src-link 5gmodem /path/to/luci-app-5gmodem" ./scripts/build.sh --modem=5gmodem
+MT5700_SRC=/path/to/luci-app-mt5700 ./scripts/build.sh --modem=mt5700
 ```
 
-`make no-qmodem` 完全不需要这个 feed：不装 QModem，改用 `extras/5g-up/`
-里的简易拨号脚本（也就是以前的默认行为）。
+`QMODEM_FEED` / `FIVEGMODEM_FEED` 仍然认（分别等价于对应的 `MODEM_FEED`）。
+`make MODEM_MANAGER=simple` 完全不需要这些源：不装任何模组管理前端，只用
+`overlay/modem/simple/` 里的简易拨号脚本（也就是以前的默认行为）。
+
+**mt5700 需要 Rust 工具链**：后端 `at-webserver-rust` 是 aarch64 musl 的 Rust
+二进制。构建机会自动执行 `scripts/mt5700-toolchain.sh`，准备
+`aarch64-unknown-linux-musl` target，用 Rust 自带的 `rust-lld` +
+self-contained musl（`libc.a`/crt）完成最终静态链接；依赖里的 C/汇编（`ring`）
+复用固件构建产出的 OpenWrt aarch64-musl gcc。不需要 zig。产物放在
+`build/toolchain/`，`make clean` 会一起删掉。前提：
+`rustup`（<https://rustup.rs>）、`cargo`、能访问 crates.io 与 Rust 分发源。
+`5gmodem` 会额外编译 ModemManager/glib/libqmi/libmbim/adb 等，首次构建明显更久、
+镜像也更大。
 
 默认构建**不包含** `kmod-hwmon-pwmfan`，DTS 里的 `&fan` / `&pwm` 也是
 `disabled`：这台机器只有 4-pin PWM 风扇**接口**，出厂没装风扇。自己加装风扇后
-用 `--with-pwmfan`（或 `make with-pwmfan`）构建，会额外应用
-`patches/optional/0005-dts-enable-pwm-fan.patch` 并启用该内核模块。
+用 `--with-pwmfan`（或 `make PWM_FAN=1`）构建，会应用
+`patches/hw/pwmfan/0005-dts-enable-pwm-fan.patch` 并启用该内核模块；
+下一次不带该参数的构建会把它**回滚**掉（补丁状态记录在源码树 `.board-state`）。
 
 脚本会依次完成：
 
 1. 按固定提交 `3682a14` 拉取 ImmortalWrt（浅克隆，可复现）；
-2. 更新/安装 feeds（packages、luci 为 `openwrt-25.12` 分支；默认再加上
-   固定提交的 qmodem feed）；
-3. 应用 `patches/` 里的 4 个板级补丁（`--with-pwmfan` 时再加
-   `patches/optional/` 里的风扇补丁）；
-4. 把 `files/` 覆盖到 rootfs（网络/无线/防火墙默认项）；`--no-qmodem`
-   时再叠加 `extras/5g-up/`（拨号脚本 + WAN/DHCPv6 默认项）；
-5. 写入 `configs/config`（默认再追加 `configs/qmodem.config`）并 `make defconfig`；
-6. `make -j$JOBS` 编译；
-7. 调用 `scripts/make-sd-image.sh` 生成 SD 镜像。
+2. 解析变体：`configs/variants/<轴>/<id>.config` 定义变体，同目录的
+   `<id>.feed` 定义三方源；顺手丢掉**上一套变体**残留的 feed 和单包克隆，
+   避免 Kconfig 里同时出现两套；
+3. 回滚上一轮打过的补丁，拷贝 `dts/` 里的板级设备树，再按
+   「板级补丁 → 各轴补丁」的顺序重新应用；
+4. 清空并重建 `files/` 覆盖层：`overlay/base/` + 各轴的 `overlay/<轴>/<id>/`，
+   并写入 `/etc/c2000-variant`（镜像自述文件）；
+5. 写入 `configs/config`，自动生成互斥符号，追加各轴 `.config`，
+   `make defconfig`，然后做正向 + 负向校验；
+6. 写 `out/build-info.txt`（标签、三个轴、REF、`.config` 哈希）；
+   `--prepare-only` 到此为止；
+7. 需要时准备变体声明的工具链（mt5700 的 `toolchain` 指令）；
+8. `make -j$JOBS` 编译；
+9. 重新写 stamp（`stage=build`），调用 `scripts/make-sd-image.sh` 生成
+   `out/nradio_c2000-max-SD_25.12-<标签>.img`。
 
 首次构建需要联网下载源码与工具链，时间取决于机器（8 核约 40–90 分钟），
 空间约 25 GB。
+
+构建树路径含中文（例如本工作区的 `桌面/`）时，`pkgconf` 会把 `-I/-L` 里的
+非 ASCII 字节转义成反斜杠，导致 `erofs-utils` 等 host 工具配置失败。
+`build.sh` 会自动生成一个反转义包装并传给 `make PKG_CONFIG=...`；仍建议
+条件允许时把构建树放在纯 ASCII 路径下。
 
 网络受限时：脚本在 `git fetch` 失败后会自动改用 GitHub 的源码 tarball
 （`codeload.github.com/.../tar.gz/<sha>`）。也可以自己准备源码目录后跳过拉取：
@@ -89,11 +148,16 @@ SRC=/path/to/immortalwrt ./scripts/build.sh --no-fetch
 
 ### 只重新打包镜像
 
-改过 `files/` 或 SD 设备树后，不必整体重编：
+改过 `overlay/`、`dts/`，或只是想重新打一次包，不必整体重编：
 
 ```sh
 make image
 ```
+
+镜像名取自 `out/build-info.txt` 里记录的标签，所以**不用**再传 `MODEM_MANAGER=`。
+如果上次只跑了 `make prepare`（没有真正编译），或者 `.config` 在这次构建之后
+变过，`make image` 会拒绝打包并说明原因——那说明 `build_dir/` 里的 rootfs
+属于另一套变体。确认无误时可以 `FORCE=1` 强行打包。
 
 ---
 
@@ -101,11 +165,23 @@ make image
 
 | 文件 | 说明 |
 |---|---|
-| `out/nradio_c2000-max-SD_25.12-wifi.img` | **完整 SD 镜像**（约 254 MB），`dd` 到整张卡 |
-| `out/nradio_c2000-max-SD_25.12-wifi-bootonly.img` | 截断到 rootfs 起始的版本，配合已分区卡 |
+| `out/nradio_c2000-max-SD_25.12-qmodem.img` | 默认变体**完整 SD 镜像**（约 254 MB），`dd` 到整张卡 |
+| `out/nradio_c2000-max-SD_25.12-<标签>.img` | 其它变体镜像，标签由三个轴拼成 |
+| `out/nradio_c2000-max-SD_25.12-<标签>-bootonly.img` | 截断到 rootfs 起始的版本，配合已分区卡 |
+| `out/build-info.txt` | 上一次构建的变体、REF、`.config` 哈希（`make image` 用它命名并校验） |
 | `out/sd-kernel.itb` | p5 用的 kernel + DTB（FIT），可单独替换 |
 | `out/rootfs.squashfs` | p6 的只读根文件系统 |
-| `out/SHA256SUMS` | 校验和 |
+| `out/SHA256SUMS` | 当前镜像的校验和 |
+
+标签的规则是「只写非默认值」：默认的 `mt76` 不写，所以默认镜像仍叫
+`...-qmodem.img`；换蜂窝栈是 `...-mt5700.img`；带风扇是
+`...-qmodem-pwmfan.img`；将来接入私有 Wi-Fi 栈就是 `...-qmodem-mtk.img`。
+也可以用 `IMG_NAME=` 显式覆盖。
+
+`make image` 只把**上一次构建**的 rootfs 重新打包，不会重新编译软件包，
+所以它会读 `out/build-info.txt` 校验变体和 `.config`，而不是盲目接受一个
+`MODEM_MANAGER=` 参数。镜像内部还有 `/etc/c2000-variant`，登录后 `cat` 一下就知道
+这台机器刷的是哪套变体。
 
 ---
 
@@ -113,9 +189,20 @@ make image
 
 ```sh
 lsblk                       # 确认目标盘
-sudo ./scripts/flash-sd.sh /dev/sdX
+sudo ./scripts/flash-sd.sh /dev/sdX      # 自动选 out/ 中最近构建的镜像
 # 或
 make flash DEV=/dev/sdX
+```
+
+脚本默认写 `out/nradio_c2000-max-SD_25.12-*.img` 里 **mtime 最新**的一个
+（自动排除 `*-bootonly.img`），所以刚编完 mt5700 就直接 `make flash`，
+不需要再指定变体。写卡与变体无关；需要指定镜像时：
+
+```sh
+# 直接给镜像路径
+sudo ./scripts/flash-sd.sh /dev/sdX out/nradio_c2000-max-SD_25.12-mt5700.img
+# make 变量
+make flash DEV=/dev/sdX IMG=out/nradio_c2000-max-SD_25.12-mt5700.img
 ```
 
 脚本会拒绝非可移动设备、正在承载 `/` 的盘、以及容量不足的卡，并要求输入 `YES`。
@@ -123,7 +210,7 @@ make flash DEV=/dev/sdX
 手动写入同理：
 
 ```sh
-sudo dd if=out/nradio_c2000-max-SD_25.12-wifi.img of=/dev/sdX bs=4M conv=fsync status=progress
+sudo dd if=out/nradio_c2000-max-SD_25.12-mt5700.img of=/dev/sdX bs=4M conv=fsync status=progress
 sudo sgdisk -e /dev/sdX     # 卡比镜像大时修正备份 GPT
 sync
 ```
@@ -138,8 +225,8 @@ sync
 | 项 | 值 |
 |---|---|
 | LAN | `br-lan` = `eth0` + 两个 AP，`192.168.1.1/24`，DHCP 100–249 |
-| WAN | 默认由 QModem 创建并管理（`eth1`，MT5700M-CN NCM）；`--no-qmodem` 时是 `eth1` 上的 DHCP + DHCPv6 |
-| 蜂窝管理 | 默认 QModem（LuCI 菜单「调制解调器 → QModem」）；`--no-qmodem` 时是 `5g-up` 脚本 |
+| WAN | `qmodem`/`mt5700`/`5gmodem` 方案由各自的模组管理软件创建并管理（`eth1`，MT5700M-CN NCM）；`simple` 方案是 `eth1` 上的 DHCP + DHCPv6 |
+| 蜂窝管理 | `qmodem`：LuCI「调制解调器 → QModem」；`mt5700`：LuCI「移动网络 → 5G 模组管理」；`5gmodem`：LuCI 的 5G 模组页面；`simple`：`5g-up` 脚本（开机自动拨号） |
 | Wi-Fi 2.4G | `ImmortalWrt-2.4G`，ch7，**EHT40**（`noscan 1`），`country US`，开放 |
 | Wi-Fi 5G | `ImmortalWrt-5G`，ch36，**EHT160**（中心 5250），`country US`，开放 |
 | 流卸载 | 软件卸载开（`flow_offloading=1`）；硬件卸载**关**（`flow_offloading_hw=0`，USB WAN 下无效） |
@@ -147,8 +234,8 @@ sync
 | SSH | `ssh root@192.168.1.1`（空密码） |
 
 IPv6：蜂窝侧只给 WAN 一个 /64、不下发 PD，因此 LAN 使用 **IPv6 中继（NDP 代理）**
-（`ra/dhcpv6/ndp = relay`）。默认模式下 QModem 拨通 IPv6 后会自己建 `*v6`
-接口并把它设为 relay master；`--no-qmodem` 时由 `wan6`（dhcpv6）+ `dhcp.wan`
+（`ra/dhcpv6/ndp = relay`）。`qmodem`/`mt5700`/`5gmodem` 拨通 IPv6 后会各自创建
+IPv6 承载接口并接管 relay master；`simple` 方案由 `wan6`（dhcpv6）+ `dhcp.wan`
 （master）承担同样的角色。
 
 需要 MLO / Wi-Fi 7 热点、或想调风扇时，见
@@ -162,23 +249,32 @@ IPv6：蜂窝侧只给 WAN 一个 /64、不下发 PD，因此 LAN 使用 **IPv6 
 ## 5. 目录结构
 
 ```
-configs/config         完整 .config（与基线提交对应）
-configs/diffconfig     相对默认配置的差异（参考）
-configs/pwmfan.config  --with-pwmfan 时追加到 .config 的内核符号
-configs/qmodem.config  默认追加到 .config 的 QModem 包选择
-configs/qmodem.feed    QModem feed（git 地址 + 固定提交）
-patches/               4 个板级补丁：设备注册、board.d、platform.sh、两个 DTS
-patches/optional/      可选补丁：0005 打开 PWM 风扇（--with-pwmfan）
-files/                 rootfs 覆盖层（网络/无线/dhcp/防火墙、首个启动脚本）
-extras/5g-up/          --no-qmodem 时叠加的旧拨号脚本与 WAN 默认项
-sd/gpt-prefix.bin      厂商 GPT 前 34 扇区（分区表模板）
-sd/sd-kernel.its.in    p5 FIT 模板
-sd/pack-sd-image.py    镜像打包脚本
-scripts/build.sh       一键构建
-scripts/make-sd-image.sh  固件 -> SD 镜像
-scripts/flash-sd.sh    写卡（带安全检查）
-docs/                  修改清单、硬件说明、HNAT 记录、排错
+configs/config                 完整 .config（与基线提交对应；与变体无关）
+configs/diffconfig             相对默认配置的差异（参考）
+configs/feeds.conf             固定 feed（packages / luci）
+configs/variants/<轴>/<id>.config   变体的包选择；文件存在即该变体存在
+configs/variants/<轴>/<id>.feed     变体的三方源 / 单包 / 工具链规则
+dts/                           板级设备树（真实文件，不再放在补丁里）
+dts/wifi-mt76.dtsi             Wi-Fi 变体片段：pcie@0,0 下的驱动节点
+overlay/base/                  所有变体共用的 rootfs 覆盖层
+overlay/modem/<id>/            蜂窝栈叠加（simple 的 5g-up 脚本与 WAN 默认项）
+overlay/wifi/<id>/             Wi-Fi 栈叠加（mt76 的 /etc/config/wireless）
+patches/                       板级补丁：设备注册、board.d、platform.sh
+patches/<轴>/<id>/             变体补丁（hw/pwmfan 的风扇 DTS）
+kconf/<轴>/<id>.config         变体需要的目标内核 config 片段（尚未使用）
+sd/gpt-prefix.bin              厂商 GPT 前 34 扇区（分区表模板）
+sd/sd-kernel.its.in            p5 FIT 模板
+sd/pack-sd-image.py            镜像打包脚本
+scripts/build.sh               构建流水线（轴解析 / 补丁回滚 / 校验 / 编译）
+scripts/reset-src.sh           把源码树恢复到 REF（离线，用 .c2000-pristine）
+scripts/mt5700-toolchain.sh    mt5700 Rust 后端的交叉工具链（rust-lld + target）
+scripts/make-sd-image.sh       固件 -> SD 镜像（读 build-info 命名与校验）
+scripts/flash-sd.sh            写卡（带安全检查）
+docs/                          变体机制、修改清单、硬件说明、HNAT、排错
 ```
+
+三个轴的完整说明、以及**接入私有 Wi-Fi 驱动需要加哪些文件**，见
+[`docs/VARIANTS.md`](docs/VARIANTS.md)。
 
 ---
 
@@ -221,9 +317,15 @@ FIT 里只需要 kernel + DTB（约 14 MB，p5 有 32 MiB）。
   其他固件里出现的 `eth0`（Airoha EN8811H）在本机是不存在的幽灵口。
 - 蜂窝 USB WAN 下主线 `mtk_ppe` 无法绑定硬件流表，实际只有软件流卸载生效；
   因此默认关闭 `flow_offloading_hw`，见 [`docs/HNAT.md`](docs/HNAT.md)。
-- 默认镜像装的是 QModem，第一次开机要在 LuCI 里扫描模组并填写 APN
+- 默认（`qmodem`）镜像第一次开机要在 LuCI 里扫描模组并填写 APN
   （本项目测试用的中国移动物联网卡是 `cmiot5g`）；它不会像 `5g-up` 那样
-  开机自动发 `AT^NDISDUP`。想开箱即用就用 `--no-qmodem`。
+  开机自动发 `AT^NDISDUP`。想开箱即用可以用 `make MODEM_MANAGER=mt5700`（默认开启自动拨号）
+  或 `make MODEM_MANAGER=simple`（开机自动 `AT^NDISDUP`）。
+- `mt5700` 的上游包**独占**模组 AT 串口，严禁和 QModem/5gmodem/5g-up 同时运行；
+  本仓库用构建期互斥校验保证一个镜像里只有一套。
+- `5gmodem` 依赖 ModemManager、glib、libqmi/libmbim、adb 等，构建时间和镜像体积
+  都是四套方案里最大的；只有 8 MB flash 的设备才需要考虑它的 `-lite` 变体，
+  C2000-MAX 不需要。
 
 ---
 

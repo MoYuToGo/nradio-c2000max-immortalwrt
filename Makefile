@@ -1,27 +1,46 @@
 # NRadio C2000-MAX · ImmortalWrt 25.12
 #
-#   make                  build firmware + SD image (default)
-#   make firmware         build firmware only
-#   make image            re-pack the SD image from an existing build
-#   make with-pwmfan      build with the optional 4-pin PWM fan enabled
-#   make PWM_FAN=1        same as `make with-pwmfan`
-#   make no-qmodem        build the legacy 5g-up dialer instead of QModem
-#   make flash DEV=/dev/sdX
-#   make clean
+#HELP-BEGIN
+#   make                                  firmware + SD image (qmodem + mt76)
+#   make firmware                         firmware only
+#   make image                            re-pack the SD image of the last build
+#   make prepare                          resolve + verify the variant, stop before compiling
+#   make variants                         list the variants available on each axis
+#   make flash DEV=/dev/sdX               flash the newest image (IMG=path to override)
+#   make reset-src                        restore the source tree (drop applied patches)
+#   make clean                            delete out/ and build/
+#   make help                             show this text
+#
+# The variant is a variable, not a target (axes are described in scripts/build.sh):
+#   MODEM_MANAGER=  cellular stack   qmodem (default) | mt5700 | 5gmodem | simple
+#   WIFI=           Wi-Fi driver     mt76 (default)   | (a vendor stack can be added)
+#   PWM_FAN=0|1     optional 4-pin PWM fan
+#
+#   make MODEM_MANAGER=mt5700             # luci-app-mt5700 instead of QModem
+#   make MODEM_MANAGER=simple PWM_FAN=1   # legacy 5g-up + the optional fan
+#HELP-END
 #
 JOBS ?= $(shell nproc 2>/dev/null || echo 4)
+MODEM_MANAGER ?= qmodem
+WIFI ?= mt76
+PWM_FAN ?= 0
 
-# The board has the PWM fan header but ships without a fan, so the driver
-# and the DTS fan/pwm nodes stay disabled unless explicitly requested.
-ifeq ($(PWM_FAN),1)
-BUILD_ARGS += --with-pwmfan
+# MODEM is only the internal axis name (build.sh --modem). Accepting it on the
+# command line used to be ambiguous with MODEM_MANAGER and could silently build
+# the wrong stack, so reject it instead of guessing.
+ifneq ($(filter command line environment,$(origin MODEM)),)
+  $(error MODEM= is not a make variable any more; pass MODEM_MANAGER=<id>)
 endif
 
-ifeq ($(QMODEM),0)
-BUILD_ARGS += --no-qmodem
-endif
+BUILD_ARGS := --modem=$(MODEM_MANAGER) --wifi=$(WIFI) $(if $(filter 1,$(PWM_FAN)),--with-pwmfan)
 
-.PHONY: all build firmware image with-pwmfan no-qmodem flash clean help
+# `make image` must not invent a variant: make-sd-image.sh reads out/build-info.txt
+# (written by the last build) and refuses to label an image with another variant.
+# Only pass an axis that was given explicitly; an unset axis means "don't check".
+IMAGE_ENV := $(if $(filter command line environment,$(origin MODEM_MANAGER)),MODEM_MANAGER=$(MODEM_MANAGER))
+IMAGE_ENV += $(if $(filter command line environment,$(origin WIFI)),WIFI=$(WIFI))
+
+.PHONY: all build firmware prepare image variants flash reset-src clean help
 
 all: build
 
@@ -31,21 +50,24 @@ build:
 firmware:
 	JOBS=$(JOBS) ./scripts/build.sh --firmware-only $(BUILD_ARGS)
 
+prepare:
+	JOBS=$(JOBS) ./scripts/build.sh --prepare-only $(BUILD_ARGS)
+
+variants:
+	./scripts/build.sh --list-variants
+
 image:
-	./scripts/make-sd-image.sh
+	$(IMAGE_ENV) ./scripts/make-sd-image.sh
 
-with-pwmfan:
-	JOBS=$(JOBS) ./scripts/build.sh --with-pwmfan
-
-no-qmodem:
-	JOBS=$(JOBS) ./scripts/build.sh --no-qmodem
+reset-src:
+	./scripts/reset-src.sh
 
 flash:
-	@test -n "$(DEV)" || { echo "usage: make flash DEV=/dev/sdX"; exit 1; }
-	sudo ./scripts/flash-sd.sh "$(DEV)"
+	@test -n "$(DEV)" || { echo "usage: make flash DEV=/dev/sdX [IMG=path]"; exit 1; }
+	sudo ./scripts/flash-sd.sh "$(DEV)" $(IMG)
 
 clean:
 	rm -rf out build
 
 help:
-	@sed -n '3,10p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '/^#HELP-BEGIN$$/,/^#HELP-END$$/p' Makefile | sed '1d;$$d;s/^# \{0,1\}//'

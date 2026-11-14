@@ -1,0 +1,4 @@
+# QModem feed（默认方案）。
+# 上游把每个子包放在独立目录，scripts/feeds 能正常索引，所以整条 feed
+# 一次性安装（与旧版 build.sh 的行为一致）。
+src-git qmodem https://github.com/FUjr/QModem.git^99553e5a4cdf577a678e8fa3d4aac5f4de1d2f36

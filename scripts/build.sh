@@ -1,16 +1,37 @@
 #!/bin/sh
 # Build ImmortalWrt (mediatek/filogic) for the NRadio C2000-MAX.
 #
-# One command builds everything: upstream clone, feeds, board patches,
-# rootfs overlay, firmware image and finally the SD-card image.
+# A build is described by independent "axes". Each axis has named variants,
+# and the selection is composed instead of enumerated:
 #
-#   ./scripts/build.sh                 # firmware + SD image
-#   ./scripts/build.sh --firmware-only # stop after the sysupgrade.itb
-#   ./scripts/build.sh --with-pwmfan   # enable the optional 4-pin PWM fan
-#   ./scripts/build.sh --no-qmodem     # legacy 5g-up dialer instead of QModem
-#   JOBS=8 ./scripts/build.sh          # limit parallelism
+#   --modem=<id>    cellular management stack   (default: qmodem)
+#   --wifi=<id>     Wi-Fi driver stack          (default: mt76)
+#   --with-pwmfan   optional 4-pin PWM fan      (off by default)
+#
+# A variant may contribute any of the following; all are optional:
+#
+#   configs/variants/<axis>/<id>.config   .config fragment; its presence defines the id
+#   configs/variants/<axis>/<id>.feed     src-git / src-link / src-pkg / install / toolchain
+#   overlay/<axis>/<id>/                  rootfs overlay, layered over overlay/base/
+#   patches/<axis>/<id>/*.patch           applied after the board patches
+#   kconf/<axis>/<id>.config              target kernel config fragment
+#   dts/wifi-<id>.dtsi                    wifi axis only: child node under pcie@0,0
+#
+# Variants on the same axis are mutually exclusive: every package declared by a
+# non-selected sibling is forced off before `make defconfig` and verified
+# afterwards, together with every package the selected variants require. That
+# is what makes switching stacks in a reused source tree safe.
+#
+# Examples
+#   ./scripts/build.sh                          # qmodem + mt76, firmware + SD image
+#   ./scripts/build.sh --modem=mt5700           # luci-app-mt5700 stack
+#   ./scripts/build.sh --wifi=mtk               # (once a vendor variant exists)
+#   ./scripts/build.sh --prepare-only           # stop after variant verification
+#   ./scripts/build.sh --firmware-only          # stop after sysupgrade.itb
+#   ./scripts/build.sh --with-pwmfan            # enable the optional fan
+#   ./scripts/build.sh --list-variants
+#   JOBS=8 ./scripts/build.sh
 #   REF=<sha|branch> ./scripts/build.sh
-#
 set -eu
 
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -21,26 +42,79 @@ UPSTREAM=${UPSTREAM:-https://github.com/immortalwrt/immortalwrt.git}
 # ("Merge Official Source", 2026-10-30, Linux 6.12.112).
 REF=${REF:-3682a14dd5ec6382af65d7e72b5b415b5f3173a8}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
+
 FIRMWARE_ONLY=0
+PREPARE_ONLY=0
 NO_FETCH=0
-PWM_FAN=0
-QMODEM=1
+PWM_FAN=${PWM_FAN:-0}
+
+# MODEM_MANAGER is the pre-axis name of MODEM; keep it working.
+MODEM=${MODEM:-}
+if [ -z "$MODEM" ] && [ -n "${MODEM_MANAGER:-}" ]; then
+	MODEM=$MODEM_MANAGER
+fi
+[ -n "$MODEM" ] || MODEM=qmodem
+WIFI=${WIFI:-mt76}
+
+VROOT=$REPO_DIR/configs/variants
+AXES="modem wifi hw"
+
+log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m==>\033[0m %s\n' "$*" >&2; }
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
-	sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+	cat <<'EOF'
+Usage: scripts/build.sh [options]
+
+  --modem=<id>        cellular stack (default: qmodem)
+  --modem-manager=<id>   alias for --modem
+  --wifi=<id>         Wi-Fi driver stack (default: mt76)
+  --with-pwmfan       enable the optional 4-pin PWM fan
+  --no-qmodem         deprecated alias for --modem=simple
+  --prepare-only      resolve/verify variants and stop before compiling
+  --firmware-only     stop after the sysupgrade.itb (no SD image)
+  --no-fetch          use the existing source tree at $SRC
+  --list-variants     list the available variants and exit
+  -j<N>               parallel build jobs (default: nproc)
+  -h, --help          show this help
+
+Environment:
+  SRC=/path/to/immortalwrt   pre-seeded source tree
+  OUT=/path/to/out           output directory
+  MODEM / WIFI               same as --modem / --wifi
+  REF=<sha|branch>           upstream revision (default: pinned 6.12 baseline)
+  MODEM_FEED / WIFI_FEED     override a feed file, e.g. "src-link modem /path/repo"
+  QMODEM_FEED / FIVEGMODEM_FEED
+                             legacy names for MODEM_FEED (matched by --modem)
+  MT5700_SRC=/path           use a local luci-app-mt5700 checkout (offline)
+  MT5700_TC=/path            toolchain dir for the mt5700 Rust backend
+
+Variant files (see configs/variants/*/*.config):
+  <id>.config  .config fragment          <id>.feed  feed / package / toolchain rules
+EOF
 	exit 0
 }
 
-log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
-die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
-
 while [ $# -gt 0 ]; do
 	case "$1" in
+	--modem=*) MODEM=${1#*=} ;;
+	--modem) shift; [ $# -gt 0 ] || die "--modem needs a value"; MODEM=$1 ;;
+	--modem-manager=*) MODEM=${1#*=} ;;
+	--modem-manager)
+		shift; [ $# -gt 0 ] || die "--modem-manager needs a value"; MODEM=$1 ;;
+	--wifi=*) WIFI=${1#*=} ;;
+	--wifi) shift; [ $# -gt 0 ] || die "--wifi needs a value"; WIFI=$1 ;;
+	--no-qmodem)
+		[ "$MODEM" = qmodem ] || die "--no-qmodem conflicts with --modem=$MODEM"
+		MODEM=simple
+		;;
+	--with-pwmfan|--pwmfan) PWM_FAN=1 ;;
+	--prepare-only) PREPARE_ONLY=1 ;;
 	--firmware-only) FIRMWARE_ONLY=1 ;;
-	--with-pwmfan) PWM_FAN=1 ;;
-	--no-qmodem) QMODEM=0 ;;
 	--no-fetch) NO_FETCH=1 ;;
-	-j) shift; JOBS=$1 ;;
+	--list-variants) LIST_VARIANTS=1 ;;
+	-j) shift; [ $# -gt 0 ] || die "-j needs a value"; JOBS=$1 ;;
 	-j*) JOBS=${1#-j} ;;
 	-h|--help) usage ;;
 	*) die "unknown option: $1 (try --help)" ;;
@@ -48,9 +122,61 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
+# --------------------------------------------------------------- variant model
+axis_ids() { # axis -> ids (one per line)
+	for f in "$VROOT/$1"/*.config; do
+		[ -f "$f" ] || continue
+		b=${f##*/}
+		printf '%s\n' "${b%.config}"
+	done
+}
+
+variant_config() { printf '%s/%s/%s.config' "$VROOT" "$1" "$2"; }
+variant_feed() { printf '%s/%s/%s.feed' "$VROOT" "$1" "$2"; }
+variant_overlay() { printf '%s/overlay/%s/%s' "$REPO_DIR" "$1" "$2"; }
+variant_patches() { printf '%s/patches/%s/%s' "$REPO_DIR" "$1" "$2"; }
+variant_kconf() { printf '%s/kconf/%s/%s.config' "$REPO_DIR" "$1" "$2"; }
+
+list_variants() {
+	for axis in $AXES; do
+		printf '%-6s %s\n' "$axis" "$(axis_ids "$axis" | tr '\n' ' ')"
+	done
+	printf '\nselected: modem=%s wifi=%s hw=%s\n' "$MODEM" "$WIFI" "${HW:-none}"
+}
+
+# HW is the third axis; it has a single boolean-ish variant today.
+if [ "$PWM_FAN" = 1 ]; then HW=pwmfan; else HW=; fi
+
+if [ "${LIST_VARIANTS:-0}" = 1 ]; then
+	list_variants
+	exit 0
+fi
+
+validate_variant() {
+	[ -f "$(variant_config "$1" "$2")" ] || \
+		die "unknown $1 variant '$2' (available: $(axis_ids "$1" | tr '\n' ' '))"
+}
+validate_variant modem "$MODEM"
+validate_variant wifi "$WIFI"
+[ -z "$HW" ] || validate_variant hw "$HW"
+
+SELECTED="modem:$MODEM wifi:$WIFI"
+if [ -n "$HW" ]; then
+	SELECTED="$SELECTED hw:$HW"
+fi
+
+# Only the default value of each axis is omitted from the image name, so
+# existing names ("...-qmodem.img") do not change.
+LABEL=$MODEM
+[ "$WIFI" = mt76 ] || LABEL=$LABEL-$WIFI
+if [ -n "$HW" ]; then LABEL=$LABEL-$HW; fi
+
+export MODEM WIFI LABEL
+log "variant: modem=$MODEM wifi=$WIFI hw=${HW:-none} (label: $LABEL)"
+
 # ---------------------------------------------------------------- dependencies
 missing=""
-for c in git make gcc g++ python3 rsync unzip gawk wget tar; do
+for c in git make gcc g++ python3 rsync unzip gawk wget tar perl; do
 	command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
 done
 [ -n "$missing" ] && die "missing host tools:$missing
@@ -59,7 +185,7 @@ done
   Arch:          sudo pacman -S base-devel git python rsync unzip gawk wget ncurses openssl zlib file"
 
 # mkfs.f2fs is needed by the SD image step only
-if [ "$FIRMWARE_ONLY" = 0 ]; then
+if [ "$FIRMWARE_ONLY" = 0 ] && [ "$PREPARE_ONLY" = 0 ]; then
 	command -v mkfs.f2fs >/dev/null 2>&1 || \
 		die "mkfs.f2fs not found (install f2fs-tools)"
 fi
@@ -118,87 +244,512 @@ fi
 cd "$SRC"
 
 # ------------------------------------------------------------------------ feeds
-cp "$REPO_DIR/configs/feeds.conf" feeds.conf
-if [ "$QMODEM" = 1 ]; then
-	if [ -n "${QMODEM_FEED:-}" ]; then
-		echo "$QMODEM_FEED" >> feeds.conf
-	else
-		cat "$REPO_DIR/configs/qmodem.feed" >> feeds.conf
+# A .feed file holds directives, one per line:
+#   src-git  <name> <url>^<sha>     regular feed
+#   src-link <name> <path>          local feed (offline)
+#   src-pkg  <dir>  <url>^<sha> [subdir]
+#                                   clone one package/subtree into package/<dir>
+#                                   (for repos that scripts/feeds cannot index)
+#   install  <pkg> [pkg...]         only install these packages from the feed
+#   toolchain <script>              build-time helper, run --print-env before make
+axis_feed_override() {
+	case "$1" in
+	modem) printf '%s\n' "${MODEM_FEED:-}" ;;
+	wifi) printf '%s\n' "${WIFI_FEED:-}" ;;
+	hw) printf '%s\n' "${HW_FEED:-}" ;;
+	esac
+}
+
+feed_source_file() { # axis id -> file to read (variant file or an override)
+	f=$(variant_feed "$1" "$2")
+	ov=$(axis_feed_override "$1")
+	if [ -n "$ov" ]; then
+		t="$OUT/.feed-$1-$2"
+		printf '%s\n' "$ov" > "$t"
+		printf '%s\n' "$t"
+		return 0
 	fi
-fi
+	[ -f "$f" ] && printf '%s\n' "$f"
+}
 
-if [ ! -d feeds/packages ] || [ ! -d feeds/luci ]; then
-	log "updating feeds"
-	./scripts/feeds update -a
-	log "installing feeds"
-	./scripts/feeds install -a
-fi
+# Legacy per-stack overrides.
+if [ -n "${QMODEM_FEED:-}" ] && [ "$MODEM" = qmodem ]; then MODEM_FEED=$QMODEM_FEED; fi
+if [ -n "${FIVEGMODEM_FEED:-}" ] && [ "$MODEM" = 5gmodem ]; then MODEM_FEED=$FIVEGMODEM_FEED; fi
 
-if [ "$QMODEM" = 1 ] && [ ! -d feeds/qmodem ]; then
-	log "updating qmodem feed"
-	./scripts/feeds update qmodem
-	log "installing qmodem packages"
-	./scripts/feeds install -a -p qmodem
-fi
+# Everything any variant might clone, so leftovers can be dropped on a switch.
+ALL_FEED_NAMES=""
+ALL_PKG_DESTS=""
+for axis in $AXES; do
+	for id in $(axis_ids "$axis"); do
+		f=$(variant_feed "$axis" "$id")
+		[ -f "$f" ] || continue
+		ALL_FEED_NAMES="$ALL_FEED_NAMES $(sed -n 's/^src-git[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "$f")"
+		ALL_PKG_DESTS="$ALL_PKG_DESTS $(sed -n 's/^src-pkg[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "$f")"
+	done
+done
 
-# ---------------------------------------------------------------------- patches
-log "applying board patches"
-for p in "$REPO_DIR"/patches/*.patch; do
-	if git apply --check "$p" 2>/dev/null; then
-		git apply "$p"
-		log "  $(basename "$p")"
-	elif git apply --reverse --check "$p" 2>/dev/null; then
-		log "  $(basename "$p") (already applied)"
+: > "$OUT/.feed-active-names"
+: > "$OUT/.feed-active-dests"
+: > "$OUT/.feed-install"
+TOOLCHAIN_SCRIPTS=""
+
+clone_pinned() { # url ref dest
+	url=$1 ref=$2 dest=$3
+	rm -rf "$dest"
+	if git clone --depth 1 "$url" "$dest" >/dev/null 2>&1; then
+		cur=$(git -C "$dest" rev-parse HEAD 2>/dev/null || true)
+		[ "$cur" = "$ref" ] && return 0
+		if git -C "$dest" fetch --depth 1 origin "$ref" >/dev/null 2>&1 && \
+			git -C "$dest" checkout -q FETCH_HEAD 2>/dev/null && \
+			[ "$(git -C "$dest" rev-parse HEAD 2>/dev/null || true)" = "$ref" ]; then
+			return 0
+		fi
+	fi
+	log "  git fetch failed, falling back to source tarball"
+	gh=${url#https://github.com/}
+	gh=${gh%.git}
+	tarball="https://codeload.github.com/$gh/tar.gz/$ref"
+	tmp="$OUT/.pkg.tar.gz"
+	rm -rf "$dest"
+	mkdir -p "$dest"
+	got=0
+	if command -v wget >/dev/null 2>&1; then
+		wget -q -O "$tmp" "$tarball" && got=1
+	elif command -v curl >/dev/null 2>&1; then
+		curl -fsSL -o "$tmp" "$tarball" && got=1
+	fi
+	[ "$got" = 1 ] || return 1
+	tar -xzf "$tmp" -C "$dest" --strip-components=1 || return 1
+	rm -f "$tmp"
+}
+
+src_pkg_local() { # dir -> local checkout to copy from (offline builds)
+	case "$1" in
+	luci-app-mt5700) [ -n "${MT5700_SRC:-}" ] && { printf '%s\n' "$MT5700_SRC"; return 0; } ;;
+	esac
+	eval "v=\${$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')_SRC:-}"
+	[ -n "$v" ] && printf '%s\n' "$v"
+	return 0
+}
+
+clone_src_pkg() { # dir spec [subdir]
+	dest=$1 spec=$2 sub=${3:-}
+	case "$spec" in
+	*^*) ;;
+	*) die "src-pkg $dest: the commit must be pinned with ^<sha>: $spec" ;;
+	esac
+	url=${spec%^*}
+	ref=${spec##*^}
+	[ -n "$url" ] && [ -n "$ref" ] || die "src-pkg $dest: bad spec '$spec'"
+
+	target="$SRC/package/$dest"
+	marker="$target/.c2000-src"
+	want="$url $ref $sub"
+	if [ -f "$marker" ] && [ "$(cat "$marker")" = "$want" ]; then
+		log "  $dest already at $ref"
+		printf '%s\n' "$dest" >> "$OUT/.feed-active-dests"
+		return 0
+	fi
+
+	local_src=$(src_pkg_local "$dest")
+	if [ -n "$local_src" ]; then
+		[ -d "$local_src" ] || die "$dest: local source is not a directory: $local_src"
+		log "  copying $dest from $local_src"
+		rm -rf "$target"
+		mkdir -p "$target"
+		cp -a "$local_src/." "$target/"
 	else
-		die "patch does not apply: $p"
+		if [ -n "$sub" ]; then
+			tmp="$OUT/.src/$dest"
+			clone_pinned "$url" "$ref" "$tmp" || die "could not fetch $url@$ref"
+			[ -d "$tmp/$sub" ] || die "$dest: '$sub' not found in $url@$ref"
+			rm -rf "$target"
+			mkdir -p "$target"
+			cp -a "$tmp/$sub/." "$target/"
+			rm -rf "$tmp"
+		else
+			clone_pinned "$url" "$ref" "$target" || die "could not fetch $url@$ref"
+		fi
+	fi
+
+	[ -f "$target/Makefile" ] || die "$dest: source is incomplete (no Makefile): $target"
+	printf '%s\n' "$want" > "$marker"
+	printf '%s\n' "$dest" >> "$OUT/.feed-active-dests"
+	log "  $dest @ $ref ready"
+}
+
+cp "$REPO_DIR/configs/feeds.conf" feeds.conf
+
+for sel in $SELECTED; do
+	axis=${sel%%:*}
+	id=${sel#*:}
+	f=$(feed_source_file "$axis" "$id") || f=""
+	[ -n "$f" ] || continue
+	log "reading $axis/$id feed rules"
+	install_list=""
+	feed_names=""
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+		''|'#'*) continue ;;
+		esac
+		set -f
+		set -- $line
+		set +f
+		case "$1" in
+		src-git|src-link)
+			[ -n "${2:-}" ] || die "$axis/$id: $1 needs a feed name"
+			printf '%s\n' "$line" >> feeds.conf
+			printf '%s\n' "$2" >> "$OUT/.feed-active-names"
+			feed_names="$feed_names $2"
+			;;
+		src-pkg)
+			[ -n "${2:-}" ] && [ -n "${3:-}" ] || \
+				die "$axis/$id: src-pkg needs <dir> <url>^<sha> [subdir]"
+			clone_src_pkg "$2" "$3" "${4:-}"
+			;;
+		install)
+			shift
+			[ $# -gt 0 ] || die "$axis/$id: install needs at least one package"
+			install_list="$install_list $*"
+			;;
+		toolchain)
+			[ -n "${2:-}" ] || die "$axis/$id: toolchain needs a script path"
+			TOOLCHAIN_SCRIPTS="$TOOLCHAIN_SCRIPTS $REPO_DIR/$2"
+			;;
+		*)
+			die "$axis/$id: unknown feed directive '$1'"
+			;;
+		esac
+	done < "$f"
+	[ -z "$install_list" ] || \
+		for n in $feed_names; do
+			printf '%s:%s\n' "$n" "$install_list" >> "$OUT/.feed-install"
+		done
+done
+
+# Drop feeds and single-package clones that the current selection does not use,
+# so switching stacks in a reused tree cannot leave stale packages in Kconfig.
+for name in $ALL_FEED_NAMES; do
+	[ -n "$name" ] || continue
+	grep -qx "$name" "$OUT/.feed-active-names" && continue
+	if [ -e "feeds/$name" ] || [ -L "feeds/$name" ] || [ -e "package/feeds/$name" ]; then
+		log "dropping stale feed: $name"
+		rm -rf "feeds/$name" "feeds/$name.index" "feeds/$name.targetindex" "package/feeds/$name"
+	fi
+done
+for dest in $ALL_PKG_DESTS; do
+	[ -n "$dest" ] || continue
+	grep -qx "$dest" "$OUT/.feed-active-dests" && continue
+	if [ -e "$SRC/package/$dest" ]; then
+		log "dropping stale package: $dest"
+		rm -rf "$SRC/package/$dest"
 	fi
 done
 
-if [ "$PWM_FAN" = 1 ]; then
-	log "enabling optional PWM fan support"
-	for p in "$REPO_DIR"/patches/optional/*.patch; do
-		[ -f "$p" ] || continue
-		if git apply --check "$p" 2>/dev/null; then
-			git apply "$p"
-			log "  $(basename "$p")"
-		elif git apply --reverse --check "$p" 2>/dev/null; then
-			log "  $(basename "$p") (already applied)"
-		else
-			die "patch does not apply: $p"
-		fi
-	done
+if [ ! -d feeds/packages ] || [ ! -d feeds/luci ]; then
+	log "updating feeds"
+	./scripts/feeds update -a || die "feeds update failed"
+	log "installing feeds"
+	./scripts/feeds install -a || die "feeds install failed"
 fi
+
+for name in $(cat "$OUT/.feed-active-names"); do
+	[ -n "$name" ] || continue
+	if [ ! -e "feeds/$name" ] || [ ! -e "feeds/$name.index" ]; then
+		log "updating $name feed"
+		rm -rf "feeds/$name" "package/feeds/$name"
+		./scripts/feeds update "$name" || die "feed update failed: $name"
+	fi
+	pkgs=$(sed -n "s/^$name://p" "$OUT/.feed-install" | tr '\n' ' ')
+	log "installing $name packages"
+	# shellcheck disable=SC2086
+	if [ -n "$(printf '%s' "$pkgs" | tr -d ' ')" ]; then
+		./scripts/feeds install -p "$name" $pkgs >/dev/null || die "feeds install failed: $name"
+	else
+		./scripts/feeds install -a -p "$name" >/dev/null || die "feeds install failed: $name"
+	fi
+done
+
+# ------------------------------------------------------------ patch bookkeeping
+# Patches are applied in place. $SRC/.board-state records them in application
+# order so the next build can revert exactly the same set before applying a
+# different variant's patches. Without that, a one-way patch stack would make
+# `--with-pwmfan` (or any vendor-driver patch) impossible to undo.
+PATCH_STATE=$SRC/.board-state
+
+reset_patches() {
+	[ -f "$PATCH_STATE" ] || return 0
+	log "reverting patches from the previous build"
+	awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) print a[i] }' "$PATCH_STATE" \
+		> "$OUT/.patch-revert"
+	while IFS= read -r p; do
+		[ -n "$p" ] && [ -f "$p" ] || continue
+		if git apply --reverse --check "$p" 2>/dev/null; then
+			git apply --reverse "$p" || die "could not revert $p"
+			log "  - $(basename "$p")"
+		else
+			warn "$(basename "$p") is recorded but no longer applies in reverse; leaving it"
+		fi
+	done < "$OUT/.patch-revert"
+	: > "$PATCH_STATE"
+}
+
+# Keep a copy of every file in its pristine (unpatched) state, so a git-less
+# source tree can still be reset without network (see scripts/reset-src.sh).
+save_pristine() {
+	for f in $(sed -n 's|^+++ b/||p' "$1"); do
+		[ "$f" = /dev/null ] && continue
+		[ -f "$f" ] || continue
+		[ -f "$SRC/.c2000-pristine/$f" ] && continue
+		mkdir -p "$SRC/.c2000-pristine/$(dirname "$f")"
+		cp "$f" "$SRC/.c2000-pristine/$f"
+	done
+}
+
+apply_patch() {
+	p=$1
+	[ -f "$p" ] || return 0
+	if git apply --check "$p" 2>/dev/null; then
+		save_pristine "$p"
+		git apply "$p" || die "could not apply $p"
+		log "  + $(basename "$p")"
+	elif git apply --reverse --check "$p" 2>/dev/null; then
+		log "  = $(basename "$p") (already applied)"
+	else
+		die "patch does not apply: $p
+  The source tree at $SRC carries a patch set that no longer matches this
+  revision of the repository. Run ./scripts/reset-src.sh (SRC=$SRC) or delete
+  the tree and rebuild, then retry."
+	fi
+	printf '%s\n' "$p" >> "$PATCH_STATE"
+}
+
+reset_patches
+
+# ----------------------------------------------------------------- board DTS
+# The device trees are real files in this repository (not patches), so a variant
+# only has to swap the Wi-Fi fragment. Copying is idempotent; the fan patch is
+# applied on top afterwards and reverted by reset_patches on the next build.
+install_dts() {
+	dstdir="$SRC/target/linux/mediatek/dts"
+	[ -d "$dstdir" ] || die "no device tree directory in $SRC (wrong source tree?)"
+	log "installing board device trees"
+	for f in "$REPO_DIR"/dts/*.dts; do
+		[ -f "$f" ] || continue
+		cp "$f" "$dstdir/"
+		log "  $(basename "$f")"
+	done
+	frag="$REPO_DIR/dts/wifi-$WIFI.dtsi"
+	[ -f "$frag" ] || die "no Wi-Fi device tree fragment for wifi=$WIFI: $frag"
+	cp "$frag" "$dstdir/nradio-wifi.dtsi"
+	log "  nradio-wifi.dtsi (from wifi-$WIFI.dtsi)"
+}
+
+install_dts
+
+log "applying board patches"
+for p in "$REPO_DIR"/patches/*.patch; do
+	[ -f "$p" ] || continue
+	apply_patch "$p"
+done
+
+for sel in $SELECTED; do
+	axis=${sel%%:*}
+	id=${sel#*:}
+	pdir=$(variant_patches "$axis" "$id")
+	[ -d "$pdir" ] || continue
+	log "applying $axis/$id patches"
+	for p in "$pdir"/*.patch; do
+		[ -f "$p" ] || continue
+		apply_patch "$p"
+	done
+done
 
 # ---------------------------------------------------------------- rootfs overlay
 log "installing rootfs overlay"
+rm -rf files
 mkdir -p files
-cp -a "$REPO_DIR/files/." files/
-if [ "$QMODEM" = 0 ]; then
-	log "installing legacy 5g-up overlay"
-	cp -a "$REPO_DIR/extras/5g-up/." files/
-fi
+cp -a "$REPO_DIR/overlay/base/." files/
+for sel in $SELECTED; do
+	axis=${sel%%:*}
+	id=${sel#*:}
+	d=$(variant_overlay "$axis" "$id")
+	[ -d "$d" ] || continue
+	cp -a "$d/." files/
+	log "  + overlay/$axis/$id"
+done
+{
+	printf '# written by scripts/build.sh - identifies the running image\n'
+	printf 'label=%s\n' "$LABEL"
+	printf 'modem=%s\n' "$MODEM"
+	printf 'wifi=%s\n' "$WIFI"
+	printf 'hw=%s\n' "${HW:-none}"
+	printf 'ref=%s\n' "$REF"
+	printf 'imagesrc=https://github.com/immortalwrt/immortalwrt@%s\n' "$REF"
+} > files/etc/c2000-variant
+
+# ----------------------------------------------------------------- kernel config
+# Optional per-variant fragment for target/linux/mediatek/filogic/config-6.12.
+# Blocks are marked so a later build with another variant can strip them.
+apply_kconf() {
+	kf="$SRC/target/linux/mediatek/filogic/config-6.12"
+	[ -f "$kf" ] || return 0
+	tmp="$OUT/.kconf"
+	awk '/^# >>> c2000 variant /{skip=1;next} /^# <<< c2000 variant /{skip=0;next} !skip' \
+		"$kf" > "$tmp"
+	any=0
+	for sel in $SELECTED; do
+		axis=${sel%%:*}
+		id=${sel#*:}
+		f=$(variant_kconf "$axis" "$id")
+		[ -f "$f" ] || continue
+		{
+			printf '# >>> c2000 variant %s\n' "$sel"
+			cat "$f"
+			printf '# <<< c2000 variant %s\n' "$sel"
+		} >> "$tmp"
+		any=1
+	done
+	if [ "$any" = 0 ] && cmp -s "$tmp" "$kf"; then
+		return 0
+	fi
+	if ! cmp -s "$tmp" "$kf"; then
+		log "updating target kernel config"
+		cat "$tmp" > "$kf"
+	fi
+	return 0
+}
+
+apply_kconf
 
 # ----------------------------------------------------------------------- config
+config_packages() { # config fragment -> CONFIG_* symbols it enables
+	sed -n 's/^\(CONFIG_[A-Za-z0-9_.+-]*\)=y$/\1/p' "$1"
+}
+
 log "writing .config"
 cp "$REPO_DIR/configs/config" .config
-if [ "$QMODEM" = 1 ]; then
-	# QModem stack on top of the base config
-	cat "$REPO_DIR/configs/qmodem.config" >> .config
-	log "  QModem symbols merged into .config"
-fi
-if [ "$PWM_FAN" = 1 ]; then
-	# extra kernel symbols on top of the default .config
-	cat "$REPO_DIR/configs/pwmfan.config" >> .config
-	log "  PWM fan symbols merged into .config"
-fi
+# 1. force off every package of the variants that were not selected; generated
+#    instead of hand-maintained so a new variant cannot forget its siblings.
+for axis in $AXES; do
+	for id in $(axis_ids "$axis"); do
+		case " $SELECTED " in
+		*" $axis:$id "*) continue ;;
+		esac
+		for sym in $(config_packages "$(variant_config "$axis" "$id")"); do
+			printf '# %s is not set\n' "$sym"
+		done
+	done
+done >> .config
+# 2. enable the selected variants (after the negative lines, so they win)
+for sel in $SELECTED; do
+	axis=${sel%%:*}
+	id=${sel#*:}
+	cat "$(variant_config "$axis" "$id")" >> .config
+done
 make -s defconfig >/dev/null
 
+# ------------------------------------------------------------------- verify
+verify_config() {
+	bad=0
+	for sel in $SELECTED; do
+		axis=${sel%%:*}
+		id=${sel#*:}
+		f=$(variant_config "$axis" "$id")
+		for sym in $(config_packages "$f"); do
+			if ! grep -Fqx "$sym=y" .config; then
+				printf '  missing %s (required by %s)\n' "$sym" "$axis/$id" >&2
+				bad=1
+			fi
+		done
+	done
+	for axis in $AXES; do
+		for id in $(axis_ids "$axis"); do
+			case " $SELECTED " in
+			*" $axis:$id "*) continue ;;
+			esac
+			for sym in $(config_packages "$(variant_config "$axis" "$id")"); do
+				if grep -Fqx "$sym=y" .config; then
+					printf '  conflict %s (belongs to %s/%s)\n' "$sym" "$axis" "$id" >&2
+					bad=1
+				fi
+			done
+		done
+	done
+	[ "$bad" = 0 ] || die "variant verification failed for modem=$MODEM wifi=$WIFI hw=${HW:-none}"
+}
+
+log "verifying package selection"
+verify_config
+
+# --------------------------------------------------------------------- stamp
+# stage=prepare means "the tree is configured but nothing was compiled yet";
+# scripts/make-sd-image.sh refuses to pack an image from such a tree, because
+# build_dir/ would still hold the rootfs of the previous variant.
+stamp() { # stage
+	{
+		printf '# written by scripts/build.sh; read by scripts/make-sd-image.sh\n'
+		printf 'stage=%s\n' "$1"
+		printf 'label=%s\n' "$LABEL"
+		printf 'modem=%s\n' "$MODEM"
+		printf 'wifi=%s\n' "$WIFI"
+		printf 'hw=%s\n' "${HW:-}"
+		printf 'ref=%s\n' "$REF"
+		printf 'src=%s\n' "$SRC"
+		printf 'config_sha256=%s\n' "$(sha256sum .config | cut -d' ' -f1)"
+		printf 'time=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	} > "$OUT/build-info.txt"
+}
+
+stamp prepare
+
+if [ "$PREPARE_ONLY" = 1 ]; then
+	log "prepare-only: variants resolved and verified, stopping before compile"
+	log "  next: make -j$JOBS      (or scripts/build.sh without --prepare-only)"
+	exit 0
+fi
+
+# -------------------------------------------------------------------- toolchain
+for script in $TOOLCHAIN_SCRIPTS; do
+	[ -f "$script" ] || die "toolchain helper not found: $script"
+	log "preparing toolchain: ${script##*/}"
+	envs=$(SRC="$SRC" TC_DIR="${MT5700_TC:-}" "$script" --print-env) || \
+		die "toolchain helper failed: $script"
+	eval "$envs"
+done
+
 # ------------------------------------------------------------------------ build
+# pkgconf escapes non-ASCII bytes in -I/-L output with backslashes. When the
+# build tree lives under a non-ASCII path (the workspace uses ~/桌面), those
+# paths become invalid and host tools such as erofs-utils fail to configure.
+# Wrap pkg-config to undo that escaping; PKG_CONFIG is a command-line variable
+# so it also reaches every package build.
+MAKE_PKG_CONFIG=
+if printf '%s' "$SRC" | LC_ALL=C grep -q '[^ -~]'; then
+	log "build path contains non-ASCII characters; installing pkg-config wrapper"
+	make -j"$JOBS" tools/pkgconf/compile >/dev/null 2>&1 || \
+		die "could not build host pkgconf"
+	PKG_CONFIG_WRAPPER="$OUT/.pkg-config-utf8"
+	sed "s|@SRC@|$SRC|" > "$PKG_CONFIG_WRAPPER" <<'EOF'
+#!/bin/sh
+out=$("@SRC@/staging_dir/host/bin/pkg-config" "$@"); st=$?
+if [ -n "$out" ]; then
+	printf '%s\n' "$out" | perl -pe 's/\\([\x80-\xff])/$1/g'
+fi
+exit $st
+EOF
+	chmod 0755 "$PKG_CONFIG_WRAPPER"
+	MAKE_PKG_CONFIG="PKG_CONFIG=$PKG_CONFIG_WRAPPER"
+fi
+
 log "downloading sources"
-make -j"$JOBS" download >/dev/null 2>&1 || log "  (download had errors, build may retry)"
+# shellcheck disable=SC2086
+make -j"$JOBS" $MAKE_PKG_CONFIG download >/dev/null 2>&1 || \
+	log "  (download had errors, build may retry)"
 
 log "building firmware with -j$JOBS (this takes a while)"
-make -j"$JOBS" || die "build failed"
+# shellcheck disable=SC2086
+make -j"$JOBS" $MAKE_PKG_CONFIG || die "build failed"
 
 FW=bin/targets/mediatek/filogic
 [ -f "$FW/immortalwrt-mediatek-filogic-nradio_c2000-max-squashfs-sysupgrade.itb" ] || \
@@ -206,10 +757,14 @@ FW=bin/targets/mediatek/filogic
 
 ls -l "$FW"/*nradio_c2000-max*
 
+stamp build
+
 if [ "$FIRMWARE_ONLY" = 1 ]; then
 	log "firmware build done: $SRC/$FW"
 	exit 0
 fi
 
 # --------------------------------------------------------------------- SD image
-SRC="$SRC" OUT="$OUT" "$REPO_DIR/scripts/make-sd-image.sh"
+IMG_NAME=${IMG_NAME:-nradio_c2000-max-SD_25.12-$LABEL.img}
+SRC="$SRC" OUT="$OUT" MODEM="$MODEM" WIFI="$WIFI" LABEL="$LABEL" IMG_NAME="$IMG_NAME" \
+	"$REPO_DIR/scripts/make-sd-image.sh"

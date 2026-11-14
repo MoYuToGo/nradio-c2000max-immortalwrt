@@ -12,8 +12,11 @@
 
 1. 一个板级 device profile 和两个 DTS（`mt7987a-nradio-c2000-max{,-sd}.dts`）；
 2. rootfs 默认配置（网桥、双频 AP、防火墙、IPv6 中继）；
-3. 默认安装第三方 **QModem** 套件（`qmodem` + `luci-app-qmodem-next`）；
-   `--no-qmodem` 时改用 `extras/5g-up/` 里的简易拨号脚本；
+3. 一套**可组合的变体机制**：三个轴（`MODEM` / `WIFI` / `PWM_FAN`）各带若干
+   互斥变体，包选择、三方源、rootfs 覆盖层、补丁、设备树片段都按轴叠加，
+   互斥符号自动生成并双向校验，见 [`VARIANTS.md`](VARIANTS.md)；
+   蜂窝栈现有 `qmodem`（默认）、`mt5700`、`5gmodem`、`simple`
+   （`overlay/modem/simple/` 里的简易脚本）；
 4. SD 双系统打包方式（p5 kernel FIT + p6 squashfs/f2fs）。
 
 ---
@@ -24,31 +27,72 @@
 
 | 文件 | 改动 | 目的 |
 |---|---|---|
-| `target/linux/mediatek/image/filogic.mk` | 新增 `Device/nradio_c2000-max`（+19 行） | 注册设备、DTS、包列表、sysupgrade 规则 |
+| `target/linux/mediatek/image/filogic.mk` | 新增 `Device/nradio_c2000-max`（+18 行 + 2 行注释） | 注册设备、DTS、包列表、sysupgrade 规则 |
 | `target/linux/mediatek/filogic/base-files/etc/board.d/02_network` | 加入 `nradio,c2000-max`（+1 行） | 首次启动生成 lan/wan |
 | `target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh` | 加入 `nradio,c2000-max`（+1 行） | sysupgrade 走 FIT 路径 |
 
 对应 `patches/0001`–`0003`。
 
-### 1.2 新增文件（2 个 DTS）
+### 1.2 新增文件（2 个 DTS，不在补丁里）
 
 | 文件 | 用途 |
 |---|---|
-| `target/linux/mediatek/dts/mt7987a-nradio-c2000-max.dts` | 规范构建（NAND/sysupgrade）用 |
-| `target/linux/mediatek/dts/mt7987a-nradio-c2000-max-sd.dts` | **SD 启动实际使用** |
+| `dts/mt7987a-nradio-c2000-max.dts` | 规范构建（NAND/sysupgrade）用 |
+| `dts/mt7987a-nradio-c2000-max-sd.dts` | **SD 启动实际使用** |
+| `dts/wifi-mt76.dtsi` | Wi-Fi 轴的设备树片段：`pcie@0,0` 下的 `mt7990@0,0` |
 
-对应 `patches/0004`。默认构建里 DTS 的 `&fan` / `&pwm` 是 `disabled`——
-板上只有 PWM 风扇接口、出厂不带风扇。`patches/optional/0005-dts-enable-pwm-fan.patch`
-只把这两个节点改回 `okay`，仅在 `--with-pwmfan` 时应用。
+设备树以前放在 `patches/0004`（一个 600 行的「新增文件」补丁）。为了让 Wi-Fi
+驱动栈可切换，两个 `.dts` 改成仓库里的真实文件，`build.sh` 每次构建时把它们和
+**当前 Wi-Fi 变体**的片段一起拷进源码树（片段被拷成 `nradio-wifi.dtsi`，板级
+DTS 末尾 `#include` 它）。这样换驱动只换一个片段文件，不需要重新生成补丁；两份
+DTS 也仍然可以独立编辑。拆分后编出的 DTB 与拆分前**逐字节一致**（已用 `cmp` 验证）。
 
-### 1.3 构建配置
+默认构建里 DTS 的 `&fan` / `&pwm` 是 `disabled`——板上只有 PWM 风扇接口、出厂
+不带风扇。`patches/hw/pwmfan/0005-dts-enable-pwm-fan.patch` 只把这两个节点改回
+`okay`，仅在 `PWM_FAN=1` 时应用，并由下一轮构建回滚。
+
+### 1.3 构建配置与变体机制
 
 `configs/config` 是完整的 `.config`，相对主线默认值只多出 f2fs 工具支持与
-设备默认包（`kmod-mt7996e`、`kmod-mt7990-firmware`、`wpad-openssl` 等，
-均为主线已有包）。`configs/diffconfig` 是同一份差异的精简形式。
+设备默认包。`configs/diffconfig` 是同一份差异的精简形式。
 
-默认构建会在其后追加 `configs/qmodem.config`（QModem 包选择），并额外拉取
-`configs/qmodem.feed` 里的第三方 feed；`--no-qmodem` 两者都不使用。
+**`configs/config` 与变体无关**：Wi-Fi 和蜂窝的包都不在这里，而是在
+`configs/variants/<轴>/<id>.config` 里按轴组合。构建时：
+
+1. 以 `configs/config` 为底；
+2. 把同轴**未选中**变体的每个 `CONFIG_*=y` 自动写成 `# ... is not set`；
+3. 追加各轴选中变体的 `.config`；
+4. `make defconfig`；
+5. **正向校验**（选中的包必须都在 `.config` 里）+ **负向校验**（其它变体的包
+   必须都不在），任一失败就中止。
+
+互斥符号是生成的，不再手写，因此新增变体不会因为漏写一行而静默串味。
+`kmod-mt7996e` / `kmod-mt7990-firmware` 也**不在** `DEVICE_PACKAGES` 里
+（`patches/0001` 特意留了注释说明）：`DEVICE_PACKAGES` 会经
+`CONFIG_DEFAULT_*` 无条件复活这些包，Wi-Fi 轴就无法替换驱动。
+
+轴的完整规则、以及接入私有 Wi-Fi 驱动要加哪些文件，见
+[`VARIANTS.md`](VARIANTS.md)。
+
+### 1.4 蜂窝管理方案（`MODEM_MANAGER=` 轴，互斥）
+
+| 方案 | 包 | 来源 | 特点 |
+|---|---|---|---|
+| `qmodem`（默认） | `qmodem`、`luci-app-qmodem-next` | `github.com/FUjr/QModem`，`configs/variants/modem/qmodem.feed` | shell + LuCI，首次开机手动扫描/填 APN |
+| `mt5700` | `luci-app-mt5700`（含 `at-webserver-rust`） | `github.com/LianXia233/luci-app-mt5700`，同目录 `mt5700.feed` | MT5700M 专用，Rust 后端，默认自动拨号并自愈接口/防火墙 |
+| `5gmodem` | `luci-app-5gmodem` | `github.com/fildunsky/luci-app-5gmodem`，同目录 `5gmodem.feed` | 通用 4G/5G 管理，依赖 ModemManager/QMI/MBIM，体积最大 |
+| `simple` | 无（`overlay/modem/simple/`） | 本仓库 | 开机 `AT^NDISDUP=1,1` + `eth1` DHCP/DHCPv6 |
+
+`mt5700` 的上游包 Makefile 在仓库根目录，OpenWrt 的 `scripts/feeds` 无法索引
+根级 Makefile，因此它的 `.feed` 用 `src-pkg` 指令把固定提交克隆到源码树的
+`package/luci-app-mt5700/`，而不是做成 feed。它的后端是 aarch64 musl 的 Rust
+二进制，构建前会由 `scripts/mt5700-toolchain.sh` 准备
+`aarch64-unknown-linux-musl` target，用 Rust 自带的 `rust-lld` 与
+self-contained musl 完成最终静态链接；`ring` 等依赖的 C/汇编复用固件构建
+产出的 OpenWrt aarch64-musl gcc（`build/toolchain/` 里的包装脚本），不依赖 zig。
+
+`5gmodem` 的 `LUCI_DEPENDS` 会拉入 `modemmanager`、`libqmi`/`libmbim`、`qmi-utils`、
+`mbim-utils`、`adb`、`usb-modeswitch`、`sms-tool` 等主线/feed 已有包，没有闭源组件。
 
 ---
 
@@ -124,17 +168,27 @@ squashfs 参数必须是：
 
 ---
 
-## 5. rootfs 默认配置（`files/`）
+## 5. rootfs 默认配置（`overlay/`）
+
+覆盖层按轴分层：`overlay/base/` 是所有变体共用的，`overlay/<轴>/<id>/` 只在
+该变体被选中时叠加（`overlay/base` 里已经不含任何 Wi-Fi 专属文件）。
+
+`overlay/base/`：
 
 | 文件 | 内容 |
 |---|---|
-| `etc/config/network` | LAN = `br-lan`（ports `eth0`），LAN MAC `<mac>`；不含 WAN（默认由 QModem 建） |
+| `etc/config/network` | LAN = `br-lan`（ports `eth0`），LAN MAC `<mac>`；不含 WAN（由所选模组管理软件创建） |
 | `etc/uci-defaults/99-c2000-network` | 首次启动重建 LAN/bridge 与 DHCP、IPv6 中继 |
 | `etc/config/firewall` | 基线默认值 + `flow_offloading_hw=0`（USB WAN 下无效，见 `docs/HNAT.md`）；整份文件只有这一行与上游不同，升基线时需同步 |
-| `etc/config/wireless` | 2.4G（SSID `ImmortalWrt-2.4G`，`EHT40`/ch7/`noscan 1`）、5G（`ImmortalWrt-5G`，`EHT160`/ch36），`country US`，开放；不带 MLO 热点 |
 | `etc/config/dhcp` | LAN DHCP 100–249/12h；LAN 走 IPv6 中继（`ra/dhcpv6/ndp=relay`） |
 
-`extras/5g-up/`（只在 `--no-qmodem` 时叠加）：
+`overlay/wifi/mt76/etc/config/wireless`（只在 `WIFI=mt76` 时叠加）：
+
+| 内容 |
+|---|
+| 2.4G（SSID `ImmortalWrt-2.4G`，`EHT40`/ch7/`noscan 1`）、5G（`ImmortalWrt-5G`，`EHT160`/ch36），`country US`，开放；不带 MLO 热点。这是 mac80211/hostapd 格式，私有 Wi-Fi 栈会用自己的 `l1profile.dat` 替代 |
+
+`overlay/modem/simple/`（只在 `MODEM_MANAGER=simple` 时叠加）：
 
 | 文件 | 内容 |
 |---|---|
@@ -143,18 +197,30 @@ squashfs 参数必须是：
 | `etc/uci-defaults/98-c2000-wan` | 建立 `wan`（eth1 DHCP）/`wan6`（DHCPv6）/`dhcp.wan` relay master |
 
 内核对 Wi-Fi/5G 的支持仍全部来自主线：`kmod-mt7996e`、`kmod-mt7990-firmware`、
-`kmod-usb-net-cdc-ncm`、`kmod-usb-serial-option`、`kmod-fs-f2fs` 等。
+`kmod-usb-net-cdc-ncm`、`kmod-usb-serial-option`、`kmod-fs-f2fs` 等。其中 Wi-Fi
+的四个包在 `configs/variants/wifi/mt76.config` 里，不写在设备 profile 里。
 
-**QModem**（默认安装）来自 `github.com/FUjr/QModem`，提交固定在
-`configs/qmodem.feed`；它是一组 shell + LuCI(JS) + 少量 C 小工具，没有闭源组件。
+**QModem**（`qmodem` 方案）来自 `github.com/FUjr/QModem`，提交固定在
+`configs/variants/modem/qmodem.feed`；它是一组 shell + LuCI(JS) + 少量 C 小工具，没有闭源组件。
 它把主线已有的 `kmod-usb-serial-qualcomm`、`kmod-usb-wdm`、`kmod-usb-net-cdc-mbim`、
 `kmod-usb-net-rndis`、`kmod-usb-net-huawei-cdc-ncm`、`kmod-usb-net-qmi-wwan`
 等模块打开；我们选的是**主线通用 QMI 驱动**，没有用 QModem 自带的厂商
 `qmi_wwan_q`/MHI 内核模块。
 
+**luci-app-mt5700**（`mt5700` 方案）来自 `github.com/LianXia233/luci-app-mt5700`，
+提交固定在 `configs/variants/modem/mt5700.feed`。GPL-3.0，前端是 LuCI JS，后端是同仓库
+`src/rust/` 编译出的 `at-webserver-rust`。它同样只用主线 USB 串口/NCM 驱动，
+不引入内核补丁，也不使用 QModem 的厂商驱动。
+
+**luci-app-5gmodem**（`5gmodem` 方案）来自 `github.com/fildunsky/luci-app-5gmodem`，
+提交固定在 `configs/variants/modem/5gmodem.feed`。GPL-3.0；本身是 LuCI 应用，运行时依赖
+ModemManager 与 `qmi-utils`/`mbim-utils`/`sms-tool`/`adb`/`usb-modeswitch`
+等主线与 packages feed 包。
+
 默认设备包**不含** `kmod-hwmon-pwmfan`：`--with-pwmfan` 会在 `.config` 里补上
-`configs/pwmfan.config` 的内容（`CONFIG_PACKAGE_kmod-hwmon-pwmfan=y`），
-并应用 `patches/optional/` 里的 DTS 补丁。
+`configs/variants/hw/pwmfan.config` 的内容（`CONFIG_PACKAGE_kmod-hwmon-pwmfan=y`），
+并应用 `patches/hw/pwmfan/` 里的 DTS 补丁；下一轮不带 `PWM_FAN=1` 的构建会把
+补丁回滚，风扇节点回到 `disabled`。
 
 ---
 
@@ -177,6 +243,8 @@ squashfs 参数必须是：
 
 - 没有修改/写入路由器 **SPI NOR**（BL2、u-boot-env、Factory、bdinfo、FIP 全部未动）；
 - 没有使用任何**闭源 Wi-Fi 驱动**（`mt_wifi.ko` / `mt7993.ko` / `mtk_pci.ko` 均未使用）；
-- 没有新增内核补丁（只把主线已有的 kmod 打开，QModem 用的也是主线驱动）；
+  私有 Wi-Fi 栈只是预留了 `wifi/mtk` 这个轴位，**尚未接入**，接入清单见
+  [`VARIANTS.md`](VARIANTS.md) §7；
+- 没有新增内核补丁（只把主线已有的 kmod 打开；四套蜂窝方案用的也都是主线驱动）；
 - 没有改 U-Boot 环境变量（`boot_from_sd` 是原有设置）；
 - 没有动 5G 模组固件，只通过 AT 命令拨号。

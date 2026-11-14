@@ -1,5 +1,31 @@
 # 排错
 
+## 变体
+
+**想确认这套源码能拼出哪些镜像**
+`make variants` 列出三个轴上的变体；`make prepare MODEM_MANAGER=... WIFI=...` 只做
+变体解析和包校验（约 20 秒），不编译。
+
+**换方案后 `make image` 报 `the last build stopped after variant preparation`**
+`make prepare` 只改了 `.config`，`build_dir/` 里还是上一套变体的 rootfs。
+先 `make`（真正编译）再 `make image`。确实知道树是新的时可以用 `FORCE=1`。
+
+**`make image` 报 `the last build was modem=..., not modem=...` /
+`.config changed since the last build`**
+说明请求的变体和 `out/build-info.txt` 记录的不一致，或者源码树的 `.config`
+在这次构建之后又变过（换变体、跑过 `menuconfig`）。要么按提示重新编译，
+要么 `FORCE=1` 强行以现有 rootfs 打包。
+
+**`error: patch does not apply:** ...**
+源码树被**旧版本**的补丁打过（旧版 build.sh 没有 `.board-state`，无法逆序回滚）。
+用 `./scripts/reset-src.sh`（或 `make reset-src`）把补丁碰过的文件恢复到 `REF`，
+再重新构建。第一次用本版本构建后，源码树里会有 `.c2000-pristine/` 原始副本，
+之后复位不需要网络；没有原厂文件、没有 `.git`、也没有网络时，只能删掉源码树重建。
+
+**风扇补丁应用后想撤掉**
+不需要手工回滚：不带 `PWM_FAN=1` 再构建一次即可，`build.sh` 会按
+`.board-state` 逆序撤销 `patches/hw/pwmfan/`。
+
 ## 构建
 
 **`feeds update` 失败**
@@ -103,15 +129,28 @@ uci commit wireless && wifi reload
 **风扇不转 / 没有风扇设备**
 板上只有 PWM 风扇接口，出厂不带风扇，所以默认镜像里没有 `kmod-hwmon-pwmfan`，
 DTS 的 `&fan`、`&pwm` 也是 `disabled`。自己装了风扇就用
-`./scripts/build.sh --with-pwmfan`（或 `make with-pwmfan`）重新构建。
+`./scripts/build.sh --with-pwmfan`（或 `make PWM_FAN=1`）重新构建；之后不带
+该参数的构建会把风扇补丁回滚。
 
-**蜂窝没有拨号（默认 QModem 镜像）**
+**蜂窝没有拨号（`qmodem` 方案，默认）**
 QModem 不会开机自动发 `AT^NDISDUP`，需要在 LuCI「调制解调器 → QModem」里扫描模组、
 确认 AT 端口（`/dev/ttyUSB1` 一带）和数据接口（`eth1`），然后填 APN
 （本项目测试卡是 `cmiot5g`）、PDP 类型 `IPv4/IPv6`，再启用拨号。
 排查顺序：`logread -e qmodem`、`/etc/init.d/qmodem_init status`、
 `ubus list | grep qmodem`，以及 `ip link show eth1` 看 NCM 网卡是否枚举。
 
-**蜂窝没有拨号（`--no-qmodem` 镜像）**
+**蜂窝没有拨号（`mt5700` 方案）**
+先确认服务：`/etc/init.d/at-webserver status`、`ubus call service list '{"name":"at-webserver"}'`、
+`logread -e at-webserver`。后端默认自动拨号（`autodial_enable=1`），并在拿不到
+网口名时先建好承载接口；LuCI 在「移动网络 → 5G 模组管理」。
+如果串口被别的进程占用（装过 QModem/5g-up），必须刷回只含 mt5700 的镜像——
+四套方案互斥，不能在同一镜像里共存。
+
+**蜂窝没有拨号（`simple` 方案，原 `--no-qmodem`）**
 看 `/tmp/5g-up.log`：应能看到 `AT^NDISDUP=1,1` 的 `OK` 和
 `carrier=1`。若 `/dev/ttyUSB1` 不存在，等模组枚举（脚本最多等 90 秒）。
+
+**蜂窝没有拨号（`5gmodem` 方案）**
+先看 `logread -e ModemManager` 与 `mmcli -L` 是否能列出模组；LuCI 页面里的
+连接信息依赖 ModemManager/QMI/MBIM 协议包。`5gmodem` 方案镜像明显更大，
+首次开机 ModemManager 枚举模组需要几秒。

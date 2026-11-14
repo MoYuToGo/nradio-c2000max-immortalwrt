@@ -10,7 +10,7 @@
 | 主线 PPE | 有，内建在 `mtk_soc_eth`（`mtk_ppe`、`mtk_flow_offload_*`、`mtk_eth_setup_tc`） |
 | debugfs | `/sys/kernel/debug/ppe0`、`ppe1`（16384 条表项/块） |
 | WED | 内核编译了 `CONFIG_NET_MEDIATEK_SOC_WED=y`，但 mt76 侧 `wed_enable=N`，未启用 |
-| 默认开关 | `flow_offloading=1`、`flow_offloading_hw=0`（`files/etc/config/firewall`，即基线默认值只改这一行） |
+| 默认开关 | `flow_offloading=1`、`flow_offloading_hw=0`（`overlay/base/etc/config/firewall`，即基线默认值只改这一行） |
 
 也就是说，下发的镜像默认就**关掉**了硬件卸载：USB WAN 下它不会产出可用表项，
 只会为每条流多建一条 PPE 记录。软件卸载保持开启，那才是真正生效的部分。
@@ -34,7 +34,7 @@
 
 ```
 eth0  mtk_soc_eth (mac@1)  → br-lan
-eth1  cdc_ncm (USB)        → 默认由 QModem 建接口（--no-qmodem 时是 wan）
+eth1  cdc_ncm (USB)        → 由所选模组管理方案建接口（simple 方案是 wan）
 ```
 
 驱动限制（`mtk_ppe_offload.c: mtk_flow_set_output_device()`）：
@@ -71,7 +71,7 @@ conntrack/NAT/路由/桥查找），而不是纯硬件转发。主线没有这�
 ## 5. 建议
 
 - 保留软件流卸载（默认已开），IPv4/IPv6 都覆盖，是唯一实际生效的加速。
-- 硬件卸载默认已关闭（`files/etc/config/firewall`），
+- 硬件卸载默认已关闭（`overlay/base/etc/config/firewall`），
   省掉每条流建 PPE 表项的开销。确实要用时再打开：
 
   ```sh
@@ -94,3 +94,13 @@ cat /sys/kernel/debug/ppe1/entries | head
 nft list ruleset | sed -n '/flowtable/,/}/p'
 grep -c OFFLOAD /proc/net/nf_conntrack
 ```
+
+---
+
+## 7. 适用范围
+
+以上结论都针对 **`WIFI=mt76`（主线驱动）**。MediaTek 私有栈（未来
+`WIFI=mtk`）里的 `mtkhnat` 支持 `ext-devices`（`usb`/`wwan`/`rmnet`），
+能在 USB WAN 上建立绑定条目（本文 §4 的对照固件就是这种），此时
+`flow_offloading_hw` 的默认值和收益要重新实测，结论也应改成按变体分栏。
+接入清单见 [`VARIANTS.md`](VARIANTS.md) §7。

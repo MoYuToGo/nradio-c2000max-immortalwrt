@@ -1,0 +1,5 @@
+# luci-app-5gmodem（通用 4G/5G 模组管理，依赖 ModemManager）。
+# 上游：https://github.com/fildunsky/luci-app-5gmodem
+# 包位于 luci-app-5gmodem/ 子目录；同一 feed 里的 5gmodem-mtk-at 不参与本构建。
+src-git 5gmodem https://github.com/fildunsky/luci-app-5gmodem.git^d981514e733e8d544304e1e8ede8c98a96132395
+install luci-app-5gmodem luci-i18n-5gmodem-zh-cn

@@ -1,7 +1,13 @@
 #!/bin/sh
-# Write the generated image to an SD card.
+# Write the most recently built SD image to a card.
 #
-#   sudo ./scripts/flash-sd.sh /dev/sdX [image]
+#   sudo ./scripts/flash-sd.sh /dev/sdX
+#   sudo ./scripts/flash-sd.sh /dev/sdX path/to/image.img
+#
+# Without an explicit image, the newest out/nradio_c2000-max-SD_25.12-*.img
+# (excluding the *-bootonly.img variant) is used, so after
+# `make MODEM_MANAGER=mt5700` you can simply run `make flash DEV=/dev/sdX`
+# without naming the stack.
 #
 # Only ever writes to the given block device; it refuses non-removable
 # devices, the device holding / or /home, and anything smaller than the image.
@@ -9,12 +15,22 @@ set -eu
 
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 OUT=${OUT:-$REPO_DIR/out}
-IMG=${2:-$OUT/nradio_c2000-max-SD_25.12-wifi.img}
+IMG=${2:-${IMG:-}}
 DEV=${1:-}
 
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ -n "$DEV" ] || die "usage: $0 /dev/sdX [image]"
+
+# Pick the newest image unless one was given explicitly.
+if [ -z "$IMG" ]; then
+	# shellcheck disable=SC2086
+	IMG=$(ls -1t "$OUT"/nradio_c2000-max-SD_25.12-*.img 2>/dev/null | \
+		grep -v -- '-bootonly\.img$' | head -n1 || true)
+	[ -n "$IMG" ] || die "no image in $OUT (build one first)"
+	printf '\033[1;32m==>\033[0m newest image: %s\n' "$IMG"
+fi
+
 [ -b "$DEV" ] || die "$DEV is not a block device"
 [ -f "$IMG" ] || die "image not found: $IMG"
 [ "$(id -u)" = 0 ] || die "run as root (sudo)"

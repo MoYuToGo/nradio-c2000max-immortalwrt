@@ -1,23 +1,81 @@
 #!/bin/sh
 # Assemble the bootable SD-card image from a finished firmware build.
 #
-# Runs automatically at the end of scripts/build.sh, but can also be called
-# on its own (e.g. after tweaking files/ or the SD device tree):
+# Runs automatically at the end of scripts/build.sh, but can also be called on
+# its own (e.g. after tweaking overlay/ or the board device tree):
 #
 #   ./scripts/make-sd-image.sh
+#   MODEM_MANAGER=mt5700 ./scripts/make-sd-image.sh  # must match the last build
 #   FACTORY=/path/to/factory.bin ./scripts/make-sd-image.sh   # include p3
 #
+# The image label comes from out/build-info.txt, which scripts/build.sh writes.
+# This script only re-packs the rootfs of the *last* build, so asking for a
+# different variant is an error (override with FORCE=1).
 set -eu
 
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SRC=${SRC:-$REPO_DIR/build/immortalwrt}
 OUT=${OUT:-$REPO_DIR/out}
 FACTORY=${FACTORY:-}
+FORCE=${FORCE:-0}
+BUILD_INFO=${BUILD_INFO:-$OUT/build-info.txt}
 
-IMG_NAME=${IMG_NAME:-nradio_c2000-max-SD_25.12-wifi.img}
+# MODEM_MANAGER is the pre-axis name.
+MODEM=${MODEM:-${MODEM_MANAGER:-}}
+WIFI=${WIFI:-}
 
 log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# ------------------------------------------------------------------- variant
+# The last build recorded its variant; never label an image with another one.
+LABEL=""
+if [ -f "$BUILD_INFO" ]; then
+	LABEL=$(sed -n 's/^label=//p' "$BUILD_INFO" | head -n1)
+	bi_modem=$(sed -n 's/^modem=//p' "$BUILD_INFO" | head -n1)
+	bi_wifi=$(sed -n 's/^wifi=//p' "$BUILD_INFO" | head -n1)
+	for pair in "modem:$MODEM:$bi_modem" "wifi:$WIFI:$bi_wifi"; do
+		axis=${pair%%:*}
+		rest=${pair#*:}
+		want=${rest%%:*}
+		have=${rest#*:}
+		[ -n "$want" ] && [ -n "$have" ] || continue
+		[ "$want" = "$have" ] && continue
+		[ "$FORCE" = 1 ] && continue
+		case "$axis" in
+		modem) var=MODEM_MANAGER ;;
+		*) var=$(printf '%s' "$axis" | tr 'a-z' 'A-Z') ;;
+		esac
+		die "the last build was $axis=$have, not $axis=$want
+  'make image' only re-packs the rootfs of the last build. Rebuild with
+  'make $var=$want', or pass FORCE=1 to label it $want anyway."
+	done
+	log "last build: $LABEL ($BUILD_INFO)"
+	# The rootfs in build_dir/ belongs to the last *compiled* configuration.
+	stage=$(sed -n 's/^stage=//p' "$BUILD_INFO" | head -n1)
+	bi_cfg=$(sed -n 's/^config_sha256=//p' "$BUILD_INFO" | head -n1)
+	if [ -n "$stage" ] && [ "$stage" != build ] && [ "$FORCE" != 1 ]; then
+		die "the last build stopped after variant preparation (stage=$stage)
+  build_dir/ still holds the rootfs of an older variant. Run 'make' first,
+  or pass FORCE=1 if you really know the tree matches."
+	fi
+	if [ -n "$bi_cfg" ] && [ -f "$SRC/.config" ] && [ "$FORCE" != 1 ]; then
+		cur=$(sha256sum "$SRC/.config" | cut -d' ' -f1)
+		if [ "$cur" != "$bi_cfg" ]; then
+			die "the source tree's .config changed since the last build
+  (variant switch or menuconfig). Rebuild with 'make', or pass FORCE=1."
+		fi
+	fi
+else
+	if [ -n "$MODEM" ] || [ -n "$WIFI" ]; then
+		LABEL=$MODEM
+		[ -z "$WIFI" ] || [ "$WIFI" = mt76 ] || LABEL=${LABEL:-qmodem}-$WIFI
+	fi
+	[ -n "$LABEL" ] || LABEL=qmodem
+	log "no build-info.txt; labelling the image '$LABEL' from the command line"
+fi
+
+IMG_NAME=${IMG_NAME:-nradio_c2000-max-SD_25.12-$LABEL.img}
 
 [ -d "$SRC" ] || die "no firmware build at $SRC (run scripts/build.sh first)"
 mkdir -p "$OUT"
@@ -31,7 +89,8 @@ DTS="$SRC/target/linux/mediatek/dts/mt7987a-nradio-c2000-max-sd.dts"
 [ -n "$LINUX_DIR" ] || die "kernel build directory missing under $SRC/build_dir"
 [ -n "$KERNEL_IMAGE" ] && [ -f "$KERNEL_IMAGE" ] || die "kernel Image missing"
 [ -n "$TARGET_ROOT" ] && [ -d "$TARGET_ROOT" ] || die "root-mediatek missing"
-[ -f "$DTS" ] || die "SD device tree missing: $DTS (did the patches apply?)"
+[ -f "$DTS" ] || die "board device tree missing: $DTS
+  run scripts/build.sh once (it copies dts/ into the tree), or scripts/reset-src.sh"
 
 # ----------------------------------------------------------------------- tools
 pick() { # pick <env-override> <built-tool> <system-tool>

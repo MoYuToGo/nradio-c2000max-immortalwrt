@@ -31,6 +31,7 @@ MT7987 以太网控制器有三个 MAC 节点，本机只用了 `mac@1`：
 
 - 芯片：MT7990/MT7993，单 wiphy、双 radio（2.4G `phy0.0`，5G `phy0.1`）
 - 驱动：开源 mt76 的 `mt7996e`，固件包 `kmod-mt7990-firmware`
+  （默认 `WIFI=mt76` 变体；私有驱动的 `wifi/mtk` 轴位已预留，见 `docs/VARIANTS.md`）
 - 校准数据：DTS 从 SPI NOR 的 `Factory` 分区读 `eeprom_factory_0`（0x0，0x1e00）
 - MAC：芯片 EEPROM 没有有效的 per-band MAC，`/etc/config/wireless` 里显式指定
 - PCIe：`pcie0`，`PERST#` = GPIO 38，**必须**有 5 个时钟（含 `pextp_clk`）

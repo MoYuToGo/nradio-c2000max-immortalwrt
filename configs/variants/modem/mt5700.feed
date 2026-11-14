@@ -1,0 +1,11 @@
+# luci-app-mt5700（MT5700M 专用，Rust 后端）。
+# 上游：https://github.com/LianXia233/luci-app-mt5700
+#
+# 上游把包的 Makefile 放在仓库根目录，OpenWrt 的 scripts/feeds 无法索引
+# 这种布局（会把根 Makefile 末尾的 "call BuildPackage" 注释误当成路径）。
+# 因此这里不用 src-git，而是 src-pkg 单包拉取：
+#   src-pkg <目标目录> <url>^<commit> [子目录]
+# 与上游 SDK 脚本的做法一致。离线构建时：
+#   MT5700_SRC=/path/to/luci-app-mt5700 ./scripts/build.sh --modem=mt5700
+src-pkg luci-app-mt5700 https://github.com/LianXia233/luci-app-mt5700.git^d5cbb38ad511ce6a6a401b305464894b0d8931e7
+toolchain scripts/mt5700-toolchain.sh
