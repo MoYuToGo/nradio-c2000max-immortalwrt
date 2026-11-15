@@ -1,0 +1,207 @@
+diff --git a/package/luci-app-mt5700/htdocs/luci-static/resources/view/at-webserver/modem_settings.js b/package/luci-app-mt5700/htdocs/luci-static/resources/view/at-webserver/modem_settings.js
+--- a/package/luci-app-mt5700/htdocs/luci-static/resources/view/at-webserver/modem_settings.js
++++ b/package/luci-app-mt5700/htdocs/luci-static/resources/view/at-webserver/modem_settings.js
+@@ -1,4 +1,5 @@
+ 'use strict';
++'require fs';
+ 'require at-webserver/rpc';
+ 'require at-webserver/parse';
+ 'require at-webserver/ui';
+@@ -324,14 +325,30 @@
+ 		simStatusRow.appendChild(pinStatusBadge);
+ 		simCard._body.appendChild(simStatusRow);
+ 
++		/*
++		 * NRadio C2000-MAX has three physical slots behind two controls:
++		 * cpe-sel0 (GPIO 48) picks SIM1 vs the SIM2/eSIM side, and
++		 * AT^SCICHG selects the modem's USIM channel on the high side.
++		 * Values follow the vendor/Mwrt numbering (0/6/1).  The GPIO write
++		 * is delegated to /usr/sbin/c2000-simsel; the AT sequence still goes
++		 * through the Rust backend so it remains the only AT owner.
++		 *
++		 * The modem cannot report which physical slot is selected, so the
++		 * value shown here is cached/inferred from GPIO + SCICHG? (falling
++		 * back to the persisted choice).  The GPIO+SCICHG two-dimensional
++		 * switch is specific to this board.
++		 */
++		var currentSimSlot = '1';
+ 		var simSlotSel = Mt5700.select([
+-			{ label: '外置 SIM 卡槽 (Slot 0)', value: '0' },
+-			{ label: '内置 SIM 卡槽 (Slot 1)', value: '1' }
+-		], '0');
++			{ label: '外置 SIM1（背面卡槽）', value: '0' },
++			{ label: '外置 SIM2（正面卡槽）', value: '6' },
++			{ label: '内置 eSIM', value: '1' }
++		], currentSimSlot);
+ 		simSlotSel.addEventListener('change', function () {
+-			handleSimSwitch(parseInt(simSlotSel.value, 10));
++			handleSimSwitch(simSlotSel.value);
+ 		});
+-		simCard._body.appendChild(Mt5700.formGroup('SIM 槽位切换', simSlotSel, '切换卡槽将自动重置模组射频'));
++		simCard._body.appendChild(Mt5700.formGroup('SIM 槽位切换', simSlotSel,
++			'当前卡槽为缓存/推断值（cpe-sel0 + AT^SCICHG），模组无法直接查询；两维切卡为本设备特有。目标槽无卡时只告警。'));
+ 
+ 		var hpSwitch = Ui.switch(function (checked) { return handleSimHotPlug(checked); });
+ 		var hpChk = hpSwitch.querySelector('input');
+@@ -377,17 +394,107 @@
+ 			});
+ 		}
+ 
++		function sleep(ms) {
++			return new Promise(function (resolve) { setTimeout(resolve, ms); });
++		}
++
++		function c2000Gpio(slot) {
++			return fs.exec('/usr/sbin/c2000-simsel', [ 'gpio', String(slot) ]).then(function (res) {
++				if (!res || res.code !== 0)
++					throw new Error((res && (res.stderr || res.stdout)) || 'cpe-sel0 写入失败');
++				return res;
++			});
++		}
++
++		function atStep(cmd) {
++			return send(cmd).then(function (res) {
++				if (!res || !res.success)
++					throw new Error(Ui.atErrorText ? Ui.atErrorText(res, cmd) : ((res && res.error) || cmd));
++				return res;
++			});
++		}
++
++		/* HVSST=1,0 answers +CME ERROR: 787 on this firmware even for a
++		 * valid switch; HVSST=1,1/CFUN answers may also carry URCs or errors
++		 * while the modem resets.  Only SCICHG is treated as critical. */
++		function atTry(cmd) {
++			return send(cmd).catch(function () {});
++		}
++
++		function waitCpin(n) {
++			n = n || 0;
++			return send('AT+CPIN?').then(function (res) {
++				var text = (res && res.success && res.data) ? atText(res) : '';
++				if (/\+CPIN:\s*(READY|SIM PIN|SIM PUK)/.test(text))
++					return true;
++				if (n >= 5)
++					return false;
++				return sleep(1000).then(function () { return waitCpin(n + 1); });
++			}).catch(function () {
++				if (n >= 5)
++					return false;
++				return sleep(1000).then(function () { return waitCpin(n + 1); });
++			});
++		}
++
++		function atReply(res) {
++			if (!res) return '';
++			if (res.data) return atText(res);
++			return String(res.error || '');
++		}
++
++		function applySimSlot(slot) {
++			var pair = String(slot) === '6' ? '0,1' : '1,0';
++			return c2000Gpio(slot)
++				.then(function () { return atStep('AT^SCICHG=' + pair); })
++				.then(function () { return atTry('AT^HVSST=1,0'); })
++				.then(function () { return sleep(1000); })
++				.then(function () { return atTry('AT^HVSST=1,1'); })
++				.then(function () { return atTry('AT+CFUN=0'); })
++				.then(function () { return sleep(1000); })
++				.then(function () { return atTry('AT+CFUN=1'); })
++				.then(function () { return sleep(2000); })
++				.then(function () { return atTry('AT^HVSST=1,1'); })
++				.then(function (hvsst11) {
++					/* CME 13 is the reliable empty-slot signal.  Query it
++					 * after CFUN: right after SCICHG the modem still reports
++					 * the previous slot, and AT+CPIN? can answer READY. */
++					var empty = /\+CME ERROR:\s*13/.test(atReply(hvsst11));
++					return empty ? false : waitCpin(0);
++				});
++		}
++
++		function slotName(slot) {
++			return slot === '0' ? '外置 SIM1' : (slot === '6' ? '外置 SIM2' : '内置 eSIM');
++		}
++
+ 		function handleSimSwitch(target) {
+-			Mt5700.confirm('切换 SIM 卡需要重启射频与模组，确定切换到' + (target === 0 ? '外置' : '内置') + ' SIM 卡？', function () {
+-				var chain = Promise.resolve();
+-				chain = chain.then(function () { return send('AT^HVSST=1,0'); });
+-				chain = chain.then(function () { return send('AT^SCICHG=' + target + ',' + (1 - target)); });
+-				chain = chain.then(function () { return send('AT^HVSST=1,1'); });
+-				chain = chain.then(function () { return send('AT+CFUN=0'); });
+-				chain = chain.then(function () { return send('AT+CFUN=1'); });
+-				chain.then(function () {
+-					Mt5700.success('正在切换到' + (target === 0 ? '外置' : '内置') + ' SIM 卡，请等待设备重启…');
+-				}).catch(function () { Mt5700.error('切换 SIM 卡失败'); });
++			var slot = String(target);
++			var old = String(currentSimSlot || '1');
++			Mt5700.confirm('切换 SIM 卡需要重启射频与模组，确定切换到' + slotName(slot) + '？', function () {
++				applySimSlot(slot).then(function (ready) {
++					/* Persist the selection even when the target is empty:
++					 * the physical mux really moved, so rolling back would
++					 * hide that and the next boot would disagree. */
++					return fs.exec('/usr/sbin/c2000-simsel', [ 'save', slot ])
++						.catch(function () {})
++						.then(function () {
++							currentSimSlot = slot;
++							if (ready)
++								Mt5700.success('已切换到' + slotName(slot) + '，请等待模组重新驻网…');
++							else
++								Mt5700.warning('已切换到' + slotName(slot) +
++									'，但目标卡槽没有检测到 SIM');
++							return fetchSimConfig();
++						});
++				}).catch(function (err) {
++					/* Hard GPIO/SCICHG failure: restore the old slot so the
++					 * modem is not left between two mux states. */
++					return applySimSlot(old).catch(function () {}).then(function () {
++						Mt5700.error('切换 SIM 卡失败：' + (err && err.message ? err.message : err));
++						return fetchSimConfig();
++					});
++				});
+ 			});
+ 		}
+ 
+@@ -1121,11 +1228,26 @@
+ 		}
+ 
+ 		function fetchSimConfig() {
+-			return send('AT^SCICHG?').then(function (res) {
++			/* Cached/inferred current slot: the modem has no physical-slot
++			 * query.  Prefer GPIO + SCICHG?, fall back to currentSimSlot. */
++			var gpio = null;
++			return fs.exec('/usr/sbin/c2000-simsel', [ 'gpio-read' ]).then(function (res) {
++				if (res && res.code === 0)
++					gpio = String(res.stdout || '').trim();
++			}).catch(function () {}).then(function () {
++				return send('AT^SCICHG?');
++			}).then(function (res) {
++				var chan = null;
+ 				if (res.success && res.data) {
+-					var m = atText(res).match(/\^SCICHG:\s*(\d+),\s*(\d+)/);
+-					if (m) simSlotSel.value = String(m[1]);
++					var m = atText(res).match(/\^SCICHG:\s*(\d+)/);
++					if (m) chan = m[1];
++				}
++				if (gpio === '0') {
++					currentSimSlot = '0';
++				} else if (chan !== null) {
++					currentSimSlot = (chan === '0') ? '6' : '1';
+ 				}
++				simSlotSel.value = currentSimSlot;
+ 				return send('AT^TDSIMHP?');
+ 			}).then(function (res) {
+ 				if (res.success && res.data) {
+diff --git a/package/luci-app-mt5700/root/usr/share/rpcd/acl.d/luci-app-mt5700.json b/package/luci-app-mt5700/root/usr/share/rpcd/acl.d/luci-app-mt5700.json
+index c58f292..cdfb772 100644
+--- a/package/luci-app-mt5700/root/usr/share/rpcd/acl.d/luci-app-mt5700.json
++++ b/package/luci-app-mt5700/root/usr/share/rpcd/acl.d/luci-app-mt5700.json
+@@ -126,6 +126,9 @@
+ 				"/etc/init.d/at-webserver": [
+ 					"exec"
+ 				],
++				"/usr/sbin/c2000-simsel": [
++					"exec"
++				],
+ 				"/tmp/at-notifications.log": [
+ 					"write",
+ 					"read",

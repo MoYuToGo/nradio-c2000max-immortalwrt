@@ -40,8 +40,53 @@ MT7987 以太网控制器有三个 MAC 节点，本机只用了 `mac@1`：
 
 - USB ID `3466:3301`（MT5700M-CN），枚举为 `cdc_ncm` 网卡（`eth1`）
 - AT 口：`/dev/ttyUSB1`
-- 内置 eSIM：`cpe-sel0`（GPIO 48）置 1 选择；模组供电 `cpe-pwr`（GPIO 49）置 1
+- 模组供电：`cpe-pwr`（GPIO 49）置 1
 - 拨号：`AT^SETAUTODIAL=1,2,"IPV4V6","cmiot5g","","",0` + `AT^NDISDUP=1,1`
+- 切卡：不是一条 AT 命令，而是 **GPIO 48 + `AT^SCICHG`** 两个维度同时动作；
+  这个两维切卡方式是 **C2000-MAX 本设备特有**的，不要套到其他 Huawei 模组上。
+  真值表见下表；`/usr/sbin/c2000-simsel` 是四套方案共用的板级助手。
+
+### SIM 卡槽真值表
+
+| 目标卡槽 | 编号 | `cpe-sel0`（GPIO 48） | `AT^SCICHG` | 备注 |
+|---|---|---:|---|---|
+| 外置 SIM1（背面） | `0` | `0` | `1,0` | 只发 AT 到不了这里 |
+| 外置 SIM2（正面） | `6` | `1` | `0,1` | |
+| 内置 eSIM | `1` | `1` | `1,0` | 仅授权模组（MT5700M/鲲鹏） |
+
+2026-11-15 按实机丝印复核：**`0` = 外置 SIM1（背面）、`6` = 外置 SIM2（正面）**。
+Mwrt 镜像的界面把正面/背面标反了，`调查资料/切卡机制调查/` 里的对照表沿用了
+Mwrt 的说法；以本表和实机丝印为准。
+
+`cpe-sel0` 是“外置 SIM1 ↔ 另外一路”的二选一开关，高电平那一路到底落到
+SIM2 还是 eSIM 由模组内部 USIM 通道决定。切换顺序（与厂商/Mwrt/xshark 一致）：
+
+```
+AT^SCICHG -> AT^HVSST=1,0 -> sleep 3 -> AT^HVSST=1,1
+          -> AT+CFUN=0 -> sleep 3 -> AT+CFUN=1
+```
+
+DTS 用 `gpio-export` 导出 `/sys/class/gpio/cpe-sel0/value`（不是 `gpio-hog`），
+默认输出 `1`（eSIM/SIM2 侧）。`/etc/config/c2000-simsel` 保存上次选择，
+`/etc/init.d/c2000-simsel` 在 START=19 恢复 GPIO。
+
+**实机注意（2026-11-14，MT5700M-CN）**：`AT^HVSST=1,0` 即使切换有效也常返回
+`+CME ERROR: 787`；目标槽没有卡时 `AT^HVSST=1,1` 返回 `+CME ERROR: 13`。
+厂商 `cpetools` 忽略这两个 HVSST 应答，只检查 `AT^SCICHG` 是否 OK，再做
+`CFUN=0/1`。因此切卡代码**不要把 `HVSST=1,0` 的 787 当失败**；但
+`HVSST=1,1` 的 `+CME ERROR: 13` 是“目标槽无卡”的可靠信号，要在 `CFUN=0/1`
+之后重新查询一次（刚切完/刚 `CFUN=1` 时模组可能还报旧槽的 READY）。其余
+HVSST 错误忽略，最后再用 `AT+CPIN?` 确认。目标槽无卡时**只告警**：助手会把目标槽写入 `/etc/config/c2000-simsel`，
+并在界面/返回值里给出 warning。
+
+模组没有查询物理卡槽的 AT 命令，所以“当前卡槽”是**缓存值**：
+`simple` 的 LuCI 页只读 `/etc/config/c2000-simsel`，加载时不做任何 AT 探测，
+保证页面秒开；开机/5g-up 的 `apply` 仍会用 `AT^SCICHG?` 判断是否需要重置模组。
+四套管理器的状态页都应明确这一点，不要把缓存值当成硬件查询结果。
+
+`simple` 切卡前会先 `stop` 5g-up（它的 AT reader 不参与 `c2000-simsel` 的锁），
+成功后再由页面 `reconnect` 重启；硬失败时助手会在旧卡槽上自动重新拉起 5g-up。
+目标槽无卡（返回 3）不自动重拨，插卡后重新选一次该卡槽即可。
 
 ## SPI NOR 分区（DTS 定义，本适配只读）
 
@@ -66,7 +111,7 @@ SD 启动只读这些分区，不写。
 | 信号灯 1–3 | 8 / 11 / 10 | |
 | 错误灯 | 12 | |
 | `cpe-pwr` | 49 | 模组供电，低有效，输出高 |
-| `cpe-sel0` | 48 | 内置 eSIM 选择，输出高 |
+| `cpe-sel0` | 48 | SIM 卡槽选择：0=外置 SIM1，1=外置 SIM2/内置 eSIM 侧；`gpio-export`，用户态可写 |
 | `fan-hw` | 5 | 风扇，输出低 |
 
 `fan-hw` 是风扇的硬件控制线（原厂用它做常转/温控切换）。板上只有 4-pin PWM

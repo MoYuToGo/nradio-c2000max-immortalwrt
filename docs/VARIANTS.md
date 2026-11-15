@@ -132,7 +132,10 @@ image     scripts/make-sd-image.sh 按标签命名并再次校验
 2. `configs/variants/modem/<id>.feed`：写三方源。feed 用 `src-git`，
    单包仓库用 `src-pkg`，需要构建钩子用 `toolchain`；
 3. 需要 rootfs 默认值时加 `overlay/modem/<id>/`；
-4. 需要改源码树时加 `patches/modem/<id>/*.patch`；
+4. 需要改源码树时加 `patches/modem/<id>/*.patch`；补丁路径按源码位置写：
+   `src-git` feed 用 `feeds/<feed名>/...`，`src-pkg` 单包用 `package/<id>/...`
+   （例如 `patches/modem/qmodem` 改 `feeds/qmodem/...`，`patches/modem/mt5700`
+   改 `package/luci-app-mt5700/...`）；
 5. `make variants` 确认它出现，`make prepare MODEM_MANAGER=<id>` 跑一遍校验。
 
 选择变体就是用变量：`make MODEM_MANAGER=<id>`，不需要改 Makefile。

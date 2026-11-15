@@ -1,0 +1,206 @@
+diff --git a/feeds/5gmodem/luci-app-5gmodem/root/usr/share/5gmodem/quirks.sh b/feeds/5gmodem/luci-app-5gmodem/root/usr/share/5gmodem/quirks.sh
+index 850ae9b..b443786 100755
+--- a/feeds/5gmodem/luci-app-5gmodem/root/usr/share/5gmodem/quirks.sh
++++ b/feeds/5gmodem/luci-app-5gmodem/root/usr/share/5gmodem/quirks.sh
+@@ -34,6 +34,9 @@ ussd_supported_for() {
+ 
+ sim_slots_via() {
+ 	case "$2" in
++		3466:3301)
++			[ -x /usr/sbin/c2000-simsel ] && { echo c2000; return; }
++			;;
+ 		1bc7:1040) echo simdet; return ;;
+ 		05c6:8916) echo none; return ;;
+ 		1bc7:1070|1bc7:1077|1bc7:1080) echo qmi; return ;;
+diff --git a/feeds/5gmodem/luci-app-5gmodem/root/usr/share/5gmodem/simslot.sh b/feeds/5gmodem/luci-app-5gmodem/root/usr/share/5gmodem/simslot.sh
+--- a/feeds/5gmodem/luci-app-5gmodem/root/usr/share/5gmodem/simslot.sh
++++ b/feeds/5gmodem/luci-app-5gmodem/root/usr/share/5gmodem/simslot.sh
+@@ -189,6 +189,154 @@
+ }
+ SLOT_AT_PORT=""
+ 
++# NRadio C2000-MAX (MT5700M-CN): three physical slots behind two controls.
++# cpe-sel0 picks external SIM1 vs the SIM2/eSIM side; AT^SCICHG picks the
++# modem's USIM channel on the high side.  This two-dimensional switch is
++# board-specific.  GPIO mapping is in /usr/sbin/c2000-simsel; AT stays on this
++# script's at_query/at_lock so the modem's port is still owned by one lock.
++# The modem cannot report the physical slot: "active" below is inferred from
++# GPIO + SCICHG?, falling back to the persisted choice (cached value).
++if [ "$_SVIA" = c2000 ]; then
++	_c2_port=$(_slot_at_mm)
++	[ -n "$_c2_port" ] || _c2_port=$(uci -q get "5gmodem.$_SEC.at_port")
++	if [ "$1" != set ]; then
++		_c2_gpio=$(/usr/sbin/c2000-simsel gpio-read 2>/dev/null)
++		_c2_ch=""
++		if [ -n "$_c2_port" ] && [ -c "$_c2_port" ]; then
++			_c2_ch=$(at_query "$_c2_port" 'AT^SCICHG?' 5 2>/dev/null |
++				sed -n 's/.*\^SCICHG:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
++		fi
++		_c2_active=""
++		case "$_c2_gpio" in
++			0) _c2_active=0 ;;
++			1)
++				case "$_c2_ch" in
++					0) _c2_active=6 ;;
++					1) _c2_active=1 ;;
++				esac
++				;;
++		esac
++		[ -n "$_c2_active" ] || _c2_active=$(/usr/sbin/c2000-simsel saved 2>/dev/null)
++	fi
++
++	if [ "$1" = set ]; then
++		case "$2" in
++			0|6|1) ;;
++			*) logger -t 5gmodem "simslot: invalid C2000 slot '$2'"; echo '{"error":"bad slot"}'; exit 0 ;;
++		esac
++		[ -n "$_c2_port" ] && [ -c "$_c2_port" ] || { echo '{"error":"no AT port"}'; exit 0; }
++
++		# A previous switch schedules an ifdown/ifup 5 s later.  Its proto
++		# handler talks AT through sms_tool without at_lock, so a new switch
++		# started in that window would race it.  Cancel it and bump the
++		# generation that the pending job checks before touching the port.
++		_c2_old=$(cat /tmp/5gmodem/c2reconn.pid 2>/dev/null)
++		[ -n "$_c2_old" ] && kill "$_c2_old" 2>/dev/null
++		rm -f /tmp/5gmodem/c2reconn.pid
++		_c2_gen=$(cat /tmp/5gmodem/c2gen 2>/dev/null)
++		case "$_c2_gen" in ''|*[!0-9]*) _c2_gen=0 ;; esac
++		_c2_gen=$((_c2_gen + 1))
++		printf '%s\n' "$_c2_gen" > /tmp/5gmodem/c2gen
++
++		. /usr/share/5gmodem/atlock.sh
++		_c2_held="$_AT_LOCK_HELD"
++		at_lock "$_c2_port" 10 || { echo '{"error":"port busy"}'; exit 0; }
++
++		_c2_saved=$(/usr/sbin/c2000-simsel saved 2>/dev/null)
++		case "$_c2_saved" in 0|6|1) ;; *) _c2_saved="" ;; esac
++
++		# 0 = CPIN ready, 3 = applied but no SIM.  The caller distinguishes
++		# this from a hard GPIO/SCICHG failure so an empty target only warns.
++		_c2_cpin() {
++			_c2_i=0
++			while [ "$_c2_i" -lt 3 ]; do
++				_c2_o=$(at_query "$_c2_port" 'AT+CPIN?' 5 2>/dev/null)
++				case "$_c2_o" in
++					*'+CPIN: READY'*|*'+CPIN: SIM PIN'*|*'+CPIN: SIM PUK'*) return 0 ;;
++				esac
++				sleep 1
++				_c2_i=$((_c2_i + 1))
++			done
++			return 3
++		}
++		# The caller holds at_lock.  sms_tool (at_query) drops final result
++		# codes, so OK must not be used to judge SCICHG; send the vendor
++		# sequence and verify the USIM channel with AT^SCICHG? afterwards.
++		# HVSST replies (787/13) are ignored on this firmware; AT+CPIN?
++		# decides whether the target slot actually has a card.
++		_c2_apply() {
++			_c2_pair=$(/usr/sbin/c2000-simsel scichg "$1") || return 1
++			_c2_a=${_c2_pair%,*}
++			_c2_b=${_c2_pair#*,}
++			/usr/sbin/c2000-simsel gpio "$1" >/dev/null 2>&1 || return 1
++			at_query "$_c2_port" "AT^SCICHG=$_c2_a,$_c2_b" 8 >/dev/null 2>&1
++			sleep 1
++			at_query "$_c2_port" 'AT^HVSST=1,0' 8 >/dev/null 2>&1
++			sleep 1
++			at_query "$_c2_port" 'AT^HVSST=1,1' 8 >/dev/null 2>&1
++			at_query "$_c2_port" 'AT+CFUN=0' 8 >/dev/null 2>&1
++			sleep 1
++			at_query "$_c2_port" 'AT+CFUN=1' 8 >/dev/null 2>&1
++			sleep 2
++			# Read the channel back; retry because a reconnect/proto handler
++			# may steal a response while the modem is still resetting.
++			_c2_now=""
++			_c2_vi=0
++			while [ "$_c2_vi" -lt 3 ]; do
++				_c2_now=$(at_query "$_c2_port" 'AT^SCICHG?' 5 2>/dev/null |
++					sed -n 's/.*\^SCICHG:[[:space:]]*\([0-9][0-9]*\),[[:space:]]*\([0-9][0-9]*\).*/\1,\2/p' |
++					head -n 1)
++				[ "$_c2_now" = "$_c2_a,$_c2_b" ] && break
++				sleep 1
++				_c2_vi=$((_c2_vi + 1))
++			done
++			[ "$_c2_now" = "$_c2_a,$_c2_b" ] || return 1
++			_c2_cpin
++		}
++
++		_c2_apply "$2"
++		_c2_rc=$?
++		if [ "$_c2_rc" = 1 ] && [ -n "$_c2_saved" ] && [ "$_c2_saved" != "$2" ]; then
++			# Hard failure only: restore the old slot so the modem is not
++			# left between two mux states.
++			_c2_apply "$_c2_saved" >/dev/null 2>&1
++			logger -t 5gmodem "simslot: slot $2 failed; restored $_c2_saved"
++		fi
++		[ -n "$_c2_held" ] || at_unlock
++
++		if [ "$_c2_rc" = 0 ] || [ "$_c2_rc" = 3 ]; then
++			/usr/sbin/c2000-simsel save "$2" >/dev/null 2>&1
++			rm -f "/tmp/5gmodem/slots_$_AP" \
++				"/tmp/5gmodem/slots_$_AP.t" \
++				"/tmp/5gmodem/slot_$_AP" 2>/dev/null
++			( sleep 5
++			  [ "$(cat /tmp/5gmodem/c2gen 2>/dev/null)" = "$_c2_gen" ] || exit 0
++			  /usr/share/5gmodem/modemswitch.sh resolve >/dev/null 2>&1
++			  _IF=$(uci -q get "5gmodem.$_SEC.network")
++			  [ -n "$_IF" ] && { ifdown "$_IF"; sleep 2; ifup "$_IF"; }
++			) >/dev/null 2>&1 </dev/null &
++			echo $! > /tmp/5gmodem/c2reconn.pid
++			if [ "$_c2_rc" = 3 ]; then
++				logger -t 5gmodem "simslot: slot $2 has no SIM"
++				printf '{"result":"ok","warning":"target slot %s has no SIM"}\n' "$2"
++			else
++				echo '{"result":"ok"}'
++			fi
++		else
++			logger -t 5gmodem "simslot: C2000 switch to $2 failed"
++			echo '{"error":"switch failed"}'
++		fi
++		exit 0
++	fi
++
++	_c2_json=$(printf '{"type":"","slots":[{"id":"0","label":"外置 SIM1","present":"1"},{"id":"6","label":"外置 SIM2","present":"1"},{"id":"1","label":"内置 eSIM","present":"1"}],"active":"%s"}' "$_c2_active")
++	printf '%s\n' "$_c2_json" > "/tmp/5gmodem/slots_$_ss_am"
++	cut -d. -f1 /proc/uptime > "/tmp/5gmodem/slots_$_ss_am.t"
++	printf '%s\n' "$_c2_json"
++	exit 0
++fi
++
++
+ if [ -n "$MI" ]; then
+ 	case "$1" in
+ 	set)
+diff --git a/feeds/5gmodem/luci-app-5gmodem/htdocs/luci-static/resources/view/modem5g/5gdetail.js b/feeds/5gmodem/luci-app-5gmodem/htdocs/luci-static/resources/view/modem5g/5gdetail.js
+--- a/feeds/5gmodem/luci-app-5gmodem/htdocs/luci-static/resources/view/modem5g/5gdetail.js
++++ b/feeds/5gmodem/luci-app-5gmodem/htdocs/luci-static/resources/view/modem5g/5gdetail.js
+@@ -247,13 +247,25 @@
+ 	if (pageModemPath) { args.push('for=' + pageModemPath); }
+ 	return fs.exec('/usr/share/5gmodem/simslot.sh', args).then(function(res) {
+ 		if (type !== 'android') { ui.hideModal(); }
+-		var ok = res && res.stdout && res.stdout.indexOf('"ok"') >= 0;
+-		if (type === 'android') { try { ok = JSON.parse((res && res.stdout) || '{}').ok === true; } catch (e) { ok = false; } }
++		var raw = (res && res.stdout) || '';
++		var parsed = {};
++		try { parsed = JSON.parse(raw) || {}; } catch (e) { parsed = {}; }
++		var ok = raw.indexOf('"ok"') >= 0;
++		var warning = ok && parsed.warning ? String(parsed.warning) : '';
++		if (type === 'android') { try { ok = JSON.parse(raw).ok === true; } catch (e) { ok = false; } }
+ 		if (!ok && type === 'android') { clearModemBusy(true); }
+ 		if (ok && type !== 'android') { setModemBusy(_('The modem is restarting after the SIM switch…')); }
+-		var notification = E('p', ok ? _('SIM slot switched: %s').format(label) : _('SIM slot switch failed'));
+-		if (ui.addTimeLimitedNotification) { ui.addTimeLimitedNotification(null, notification, 6000, ok ? 'info' : 'error'); }
+-		else { ui.addNotification(null, notification, ok ? 'info' : 'error'); }
++		var notification;
++		var level;
++		if (ok && warning) {
++			notification = E('p', {}, _('SIM slot switched: %s (no SIM detected)').format(label));
++			level = 'warning';
++		} else {
++			notification = E('p', {}, ok ? _('SIM slot switched: %s').format(label) : _('SIM slot switch failed'));
++			level = ok ? 'info' : 'error';
++		}
++		if (ui.addTimeLimitedNotification) { ui.addTimeLimitedNotification(null, notification, 6000, level); }
++		else { ui.addNotification(null, notification, level); }
+ 		if (ok) { pollSlotUntilSwitched(id, [ 3000, 8000, 15000, 25000, 40000, 60000, 90000 ]); }
+ 	}).catch(function() { if (type === 'android') { clearModemBusy(true); } else { ui.hideModal(); } });
+ }

@@ -294,7 +294,11 @@ done
 TOOLCHAIN_SCRIPTS=""
 
 clone_pinned() { # url ref dest
-	url=$1 ref=$2 dest=$3
+	# Keep these local: clone_src_pkg() calls us and then still needs its own
+	# relative $dest to append to .feed-active-dests.  Without "local" the
+	# absolute clone path leaked into that file and the stale-package cleanup
+	# immediately deleted the package that had just been fetched.
+	local url=$1 ref=$2 dest=$3
 	rm -rf "$dest"
 	if git clone --depth 1 "$url" "$dest" >/dev/null 2>&1; then
 		cur=$(git -C "$dest" rev-parse HEAD 2>/dev/null || true)
@@ -333,7 +337,7 @@ src_pkg_local() { # dir -> local checkout to copy from (offline builds)
 }
 
 clone_src_pkg() { # dir spec [subdir]
-	dest=$1 spec=$2 sub=${3:-}
+	local dest=$1 spec=$2 sub=${3:-}
 	case "$spec" in
 	*^*) ;;
 	*) die "src-pkg $dest: the commit must be pinned with ^<sha>: $spec" ;;

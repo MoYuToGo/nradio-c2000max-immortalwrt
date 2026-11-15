@@ -154,3 +154,67 @@ QModem 不会开机自动发 `AT^NDISDUP`，需要在 LuCI「调制解调器 →
 先看 `logread -e ModemManager` 与 `mmcli -L` 是否能列出模组；LuCI 页面里的
 连接信息依赖 ModemManager/QMI/MBIM 协议包。`5gmodem` 方案镜像明显更大，
 首次开机 ModemManager 枚举模组需要几秒。
+
+**SIM 卡切不过去 / 切完没网**
+
+先确认 DTS 是 `gpio-export` 而不是 `gpio-hog`：
+
+```sh
+ls -l /sys/class/gpio/cpe-sel0/value        # 必须存在
+cat /sys/class/gpio/cpe-sel0/value          # 0=外置 SIM1，1=SIM2/eSIM 侧
+```
+
+再确认模组的 USIM 通道和卡状态。用当前方案自带的 AT 通道查询（先停掉正在
+拨号的管理器，避免抢口）：
+
+```sh
+# qmodem 镜像
+tom_modem -d /dev/ttyUSB1 -c 'AT^SCICHG?'
+tom_modem -d /dev/ttyUSB1 -c 'AT+CPIN?'
+# mt5700：LuCI「AT 终端」或 ubus call mt5700 at
+# 5gmodem：页面里的 AT 终端
+```
+
+| 目标 | `cpe-sel0` | `AT^SCICHG` |
+|---|---:|---|
+| 外置 SIM1 | 0 | 1,0 |
+| 外置 SIM2 | 1 | 0,1 |
+| 内置 eSIM | 1 | 1,0 |
+
+- 只写 GPIO 或只发 AT 都只能覆盖部分卡槽；外置 SIM1 必须同时把 GPIO 拉低。
+- `AT^HVSST=1,0` 返回 `+CME ERROR: 787` 是这块 MT5700 固件的正常现象，不要
+  据此判失败；目标槽空卡时 `AT^HVSST=1,1` 会返回 `+CME ERROR: 13`。以
+  `AT+CPIN?` 是否为 `+CPIN: READY` 判断目标槽有没有卡。
+- `5gmodem` 的切卡入口在「5G Modem → 网络」页：模组信息卡右上角、短信信封图标
+  旁边，三个按钮「外置 SIM1 / 外置 SIM2 / 内置 eSIM」。按钮只在
+  `simslot.sh status` 返回 ≥2 个槽位后出现；页面首次打开（或缓存超过 5 分钟）
+  时先返回空槽并起后台 `refresh`，几秒后的下一次轮询才显示，属正常现象。
+  若一直不出现，先手动执行
+  `/usr/share/5gmodem/simslot.sh status for=<模组路径>` 与
+  `... refresh for=<模组路径>` 看 JSON，再确认 `/usr/sbin/c2000-simsel` 可执行、
+  模组 VID:PID 是 `3466:3301`。
+- `5gmodem` 切卡每次约 10–15 秒（模组会 `CFUN` 复位），目标槽无卡时返回
+  `{"result":"ok","warning":"target slot N has no SIM"}`，页面弹
+  “已切换（未检测到 SIM）”警告，不会报失败。若报“切换失败”，先看
+  `logread -e 5gmodem | grep simslot`：`port busy` 表示别的进程占着 AT 口，
+  等它结束再切。
+- 看切卡日志：`logread -e c2000-simsel`；`simple` 方案再看 `/tmp/5g-up.log`。
+- `simple` 页面切卡走 `switch-start` + `switch-status`（后台执行 + 轮询）。不要改回同步
+  `switch`：一次 AT 序列要 20–40 秒，会撞上 LuCI 的 20 秒 RPC 超时和 rpcd 的
+  30 秒 exec 超时，页面报 `XHR request timed out`，切卡进程还可能被 rpcd 杀掉。
+- `simple` 切卡前会先 `/etc/init.d/5g-up stop`：5g-up 的 AT reader 不参与
+  `c2000-simsel` 的锁，不停掉会抢 `/dev/ttyUSB1` 的应答。切卡成功后再由页面
+  `reconnect` 重启；硬失败（返回 1）时助手会在恢复旧卡槽后自动把 5g-up 拉起来；
+  目标槽无卡（返回 3）不自动重拨，插卡后重新选一次该卡槽。`/etc/init.d/5g-up`
+  现在用 `/var/run/5g-up.pid` 管实例，`stop` 发 TERM，脚本先关掉自己的 AT reader
+  再退出。
+- `c2000-simsel reconnect` 里的 `/etc/init.d/5g-up restart` 必须把 stdio 重定向到
+  文件（`/dev/null` 或 `/tmp/5g-up-restart.log`）。5g-up 是后台常驻一阵的脚本，
+  若继承 rpcd 的 exec 管道，ubus/LuCI 会一直等管道 EOF，最后报 30 秒/20 秒超时；
+  重定向后 `reconnect` 立即返回。
+- `simple` 切卡总是报 `another switch is already running`、但实际没有并发切换时，
+  先确认 BusyBox 的 `flock` 是否支持 `-w`；本仓库的 `c2000-simsel` 已改为
+  `flock -n` 轮询等待，避免 BusyBox 不认 `-w` 导致锁永远获取失败。
+- 切换过程中模组会 `CFUN=0/1`，网络中断 20–40 秒是正常的。
+- 四套方案互斥，不要在同一镜像里同时跑两个管理器；它们对 `/dev/ttyUSB1`
+  的锁不统一，会互相抢口。

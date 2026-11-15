@@ -1,0 +1,13 @@
+{
+	"admin/network/c2000_simsel": {
+		"title": "SIM 卡切换",
+		"order": 60,
+		"depends": {
+			"acl": [ "luci-app-c2000-simsel" ]
+		},
+		"action": {
+			"type": "view",
+			"path": "c2000/simsel"
+		}
+	}
+}

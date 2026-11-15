@@ -81,7 +81,7 @@ DTS 也仍然可以独立编辑。拆分后编出的 DTB 与拆分前**逐字节
 | `qmodem`（默认） | `qmodem`、`luci-app-qmodem-next` | `github.com/FUjr/QModem`，`configs/variants/modem/qmodem.feed` | shell + LuCI，首次开机手动扫描/填 APN |
 | `mt5700` | `luci-app-mt5700`（含 `at-webserver-rust`） | `github.com/LianXia233/luci-app-mt5700`，同目录 `mt5700.feed` | MT5700M 专用，Rust 后端，默认自动拨号并自愈接口/防火墙 |
 | `5gmodem` | `luci-app-5gmodem` | `github.com/fildunsky/luci-app-5gmodem`，同目录 `5gmodem.feed` | 通用 4G/5G 管理，依赖 ModemManager/QMI/MBIM，体积最大 |
-| `simple` | 无（`overlay/modem/simple/`） | 本仓库 | 开机 `AT^NDISDUP=1,1` + `eth1` DHCP/DHCPv6 |
+| `simple` | 无（`overlay/modem/simple/`） | 本仓库 | 开机 `AT^NDISDUP=1,1` + `eth1` DHCP/DHCPv6；带一个简易 LuCI「SIM 卡切换」页 |
 
 `mt5700` 的上游包 Makefile 在仓库根目录，OpenWrt 的 `scripts/feeds` 无法索引
 根级 Makefile，因此它的 `.feed` 用 `src-pkg` 指令把固定提交克隆到源码树的
@@ -93,6 +93,14 @@ self-contained musl 完成最终静态链接；`ring` 等依赖的 C/汇编复�
 
 `5gmodem` 的 `LUCI_DEPENDS` 会拉入 `modemmanager`、`libqmi`/`libmbim`、`qmi-utils`、
 `mbim-utils`、`adb`、`usb-modeswitch`、`sms-tool` 等主线/feed 已有包，没有闭源组件。
+
+### 1.5 构建脚本修正：`src-pkg` 变量泄漏
+
+`scripts/build.sh` 的 `clone_pinned()` 原先直接赋值 `dest=$3`，会覆盖调用者
+`clone_src_pkg()` 的**相对**目标名；结果 `.feed-active-dests` 里被写进绝对
+克隆路径，紧接着的“丢弃本变体不用的单包”步骤就把刚克隆的
+`package/luci-app-mt5700` 删掉。改成 `local` 后，`--modem=mt5700` 的在线
+`src-pkg` 路径才能正常走到补丁步骤（离线 `MT5700_SRC=` 路径不受影响）。
 
 ---
 
@@ -121,7 +129,8 @@ mac80211/cfg80211 来自 backports **6.18.55**，都不产生内核树补丁。
 | `&pcie0` 时钟 | **5 个**：`pl_250m`、`tl_26m`、`peri_26m`、`top_133m`、**`pextp_clk`** | 关键 |
 | `mt7990@0,0` | `nvmem-cells=<&eeprom_factory_0>` | 使用板上校准数据 |
 | `chosen/bootargs` | 含 **`clk_ignore_unused`**、`root=PARTLABEL=rootfs` | 见下 |
-| `gpio-hog` | `cpe-pwr`(49)、`cpe-sel0`(48)、`fan-hw`(5) | 替代原厂 `gpio-export` |
+| `gpio-export` | `cpe-sel0`(48) | 原厂同款，导出 `/sys/class/gpio/cpe-sel0/value`，供切卡使用 |
+| `gpio-hog` | `cpe-pwr`(49)、`fan-hw`(5) | 保持供电/风扇线固定，不暴露给用户态 |
 | `&fan` / `&pwm` | `disabled`（默认） | 只有风扇接口、没有风扇；`--with-pwmfan` 打开 |
 
 原厂 DTB 只有 4 个时钟（缺 `pextp_clk`）。用它启动时系统能跑、LAN/5G 正常，
@@ -192,9 +201,38 @@ squashfs 参数必须是：
 
 | 文件 | 内容 |
 |---|---|
-| `usr/sbin/5g-up` + `etc/init.d/5g-up` | MT5700M-CN 拨号（`AT^SETAUTODIAL` / `AT^NDISDUP`） |
+| `usr/sbin/5g-up` + `etc/init.d/5g-up` | MT5700M-CN 拨号（`AT^SETAUTODIAL` / `AT^NDISDUP`），开机先按保存的卡槽调用 `c2000-simsel apply`；init 用 pidfile 管实例，`stop` 发 TERM 让脚本先关掉自己的 AT reader（切卡前会用到） |
 | `etc/rc.d/S995g-up` | 开机启用上述脚本（符号链接） |
 | `etc/uci-defaults/98-c2000-wan` | 建立 `wan`（eth1 DHCP）/`wan6`（DHCPv6）/`dhcp.wan` relay master |
+| `usr/share/luci/menu.d/luci-app-c2000-simsel.json` + `www/luci-static/resources/view/c2000/simsel.js` | 简易「SIM 卡切换」LuCI 页（3 个卡槽；当前槽位只读 UCI 缓存（页面不探测模组），也可重新切换；后台切卡 + 轮询，避开 LuCI 20 秒 RPC / rpcd 30 秒 exec 超时；切完原地更新卡槽高亮、不自动刷新页面；目标槽无卡只告警） |
+| `usr/share/rpcd/acl.d/luci-app-c2000-simsel.json` | 允许该页执行 `/usr/sbin/c2000-simsel` |
+
+所有变体共用的板级切卡件（在 `overlay/base/`）：
+
+| 文件 | 内容 |
+|---|---|
+| `usr/sbin/c2000-simsel` | 卡槽编号/GPIO/`AT^SCICHG` 映射、UCI 持久化、状态查询；`switch` 同步切卡（0=有卡，3=已切但无卡并告警，1=硬失败），`switch-start`/`switch-status` 供 LuCI 后台切卡与轮询，`gpio` 供三套管理器在自己的 AT 通道里使用；`switch`/`switch-start` 发 AT 前先停 5g-up，硬失败时在旧卡槽上重新拉起 |
+| `etc/config/c2000-simsel` | 保存的卡槽，默认 `1`（内置 eSIM，与原 DTB 默认高电平一致） |
+| `etc/init.d/c2000-simsel` + `etc/rc.d/S19c2000-simsel` | 开机先恢复 `cpe-sel0`，避免 DTB 默认值覆盖用户选择 |
+
+`patches/modem/{qmodem,mt5700,5gmodem}/` 里的补丁分别把三套管理器接到这个助手上；
+它们只通过 `c2000-simsel gpio/scichg` 取板级映射，AT 序列仍走各自的 AT 锁/通道，
+不另起进程抢 `/dev/ttyUSB1`。
+
+`5gmodem` 的补丁 `patches/modem/5gmodem/0001-c2000-max-sim-switch.patch` 另做三件事：
+`quirks.sh` 把 `3466:3301` 认成 `c2000` 切卡方式；`simslot.sh` 增加 C2000 分支，
+对外给出三个槽位（外置 SIM1 / 外置 SIM2 / 内置 eSIM），并把结果写入
+`/tmp/5gmodem/slots_<模组路径>` 与同名 `.t` 缓存；`5gdetail.js` 在切卡返回
+`warning`（目标槽无卡）时弹 warning 级通知而不是失败。**C2000 分支必须写这份缓存**：
+`simslot.sh status` 在缓存缺失时只返回空槽位并起后台 `refresh`，而 `refresh` 的
+stdout 会被丢弃，不落缓存页面就永远看不到槽位按钮。
+
+切卡 AT 走 `at_query`（底层 `sms_tool`），它只回显信息响应、**不打印最终 `OK`**，
+所以不能用 `*OK*` 判断 `AT^SCICHG` 是否生效；C2000 分支改为发完
+`AT^SCICHG`/`HVSST`/`CFUN` 后用 `AT^SCICHG?` 校验 USIM 通道，再用 `AT+CPIN?`
+区分“已切换但无卡”（返回 `warning`）和硬失败。每次切卡还会取消上一次切卡
+排定的 `ifdown/ifup`（pidfile + 代数计数）：proto 处理器里的 `sms_tool` 是
+不加 `at_lock` 的，上一次的重连若与下一次切卡重叠会抢走 AT 响应。
 
 内核对 Wi-Fi/5G 的支持仍全部来自主线：`kmod-mt7996e`、`kmod-mt7990-firmware`、
 `kmod-usb-net-cdc-ncm`、`kmod-usb-serial-option`、`kmod-fs-f2fs` 等。其中 Wi-Fi

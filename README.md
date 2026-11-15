@@ -17,6 +17,10 @@ make
 - 5G：MT5700M-CN（USB NCM），四套**互斥**的拨号/管理方案（`MODEM_MANAGER=`）：
   **QModem**（默认）、**luci-app-mt5700**、**luci-app-5gmodem**、
   **simple**（原来的 `5g-up` 脚本）
+- 切卡：四套方案都支持本机的三个物理卡槽（外置 SIM1 / 外置 SIM2 / 内置 eSIM）；
+  核心是本设备特有的 GPIO48 `cpe-sel0` + `AT^SCICHG` 两个维度，统一由
+  `/usr/sbin/c2000-simsel` 做板级映射。模组无法回报当前物理卡槽，界面显示的是
+  缓存/推断值；目标槽无卡时只告警。见 [`docs/HARDWARE.md`](docs/HARDWARE.md)
 - 变体是**可组合的轴**（模组 × Wi-Fi × 风扇），不是写死的方案列表：
   加一套方案、换一种 Wi-Fi 驱动都只需加目录，见
   [`docs/VARIANTS.md`](docs/VARIANTS.md)
@@ -79,7 +83,7 @@ JOBS=8 ./scripts/build.sh
 | `qmodem`（默认） | `qmodem` + `luci-app-qmodem-next` | `github.com/FUjr/QModem`，提交固定在同目录的 `qmodem.feed` | 通用 QModem 套件，首次开机要在 LuCI 里扫描模组、填 APN |
 | `mt5700` | `luci-app-mt5700` | `github.com/LianXia233/luci-app-mt5700`，提交固定在 `mt5700.feed` | MT5700M 专用；Rust 后端启用自动拨号/接口与防火墙自愈 |
 | `5gmodem` | `luci-app-5gmodem` | `github.com/fildunsky/luci-app-5gmodem`，提交固定在 `5gmodem.feed` | 通用 4G/5G 管理（ModemManager + QMI/MBIM），依赖较多、镜像更大 |
-| `simple` | 无（只用 `overlay/modem/simple/`） | 本仓库脚本 | 原来的 `5g-up`：开机 `AT^NDISDUP` + `eth1` DHCP/DHCPv6 |
+| `simple` | 无（只用 `overlay/modem/simple/`） | 本仓库脚本 | 原来的 `5g-up`：开机 `AT^NDISDUP` + `eth1` DHCP/DHCPv6；带简易 LuCI「SIM 卡切换」页 |
 
 `qmodem`、`5gmodem` 通过 OpenWrt feed 拉取；`mt5700` 的上游把包 Makefile 放在
 仓库根目录，`scripts/feeds` 无法索引这种布局，所以 `mt5700.feed` 里用的是
@@ -227,6 +231,7 @@ sync
 | LAN | `br-lan` = `eth0` + 两个 AP，`192.168.1.1/24`，DHCP 100–249 |
 | WAN | `qmodem`/`mt5700`/`5gmodem` 方案由各自的模组管理软件创建并管理（`eth1`，MT5700M-CN NCM）；`simple` 方案是 `eth1` 上的 DHCP + DHCPv6 |
 | 蜂窝管理 | `qmodem`：LuCI「调制解调器 → QModem」；`mt5700`：LuCI「移动网络 → 5G 模组管理」；`5gmodem`：LuCI 的 5G 模组页面；`simple`：`5g-up` 脚本（开机自动拨号） |
+| SIM 切卡 | `qmodem` 的 QModem → SIM Switch；`mt5700` 的「SIM / USIM 卡管理 → SIM 槽位切换」；`5gmodem` 的「5G Modem → 网络」页顶部信息卡右侧三个槽位按钮；`simple` 的「网络 → SIM 卡切换」。四个入口最终都写 `cpe-sel0` + `AT^SCICHG`；当前槽位为缓存/推断值，目标槽无卡只告警 |
 | Wi-Fi 2.4G | `ImmortalWrt-2.4G`，ch7，**EHT40**（`noscan 1`），`country US`，开放 |
 | Wi-Fi 5G | `ImmortalWrt-5G`，ch36，**EHT160**（中心 5250），`country US`，开放 |
 | 流卸载 | 软件卸载开（`flow_offloading=1`）；硬件卸载**关**（`flow_offloading_hw=0`，USB WAN 下无效） |
@@ -260,7 +265,7 @@ overlay/base/                  所有变体共用的 rootfs 覆盖层
 overlay/modem/<id>/            蜂窝栈叠加（simple 的 5g-up 脚本与 WAN 默认项）
 overlay/wifi/<id>/             Wi-Fi 栈叠加（mt76 的 /etc/config/wireless）
 patches/                       板级补丁：设备注册、board.d、platform.sh
-patches/<轴>/<id>/             变体补丁（hw/pwmfan 的风扇 DTS）
+patches/<轴>/<id>/             变体补丁（hw/pwmfan 的风扇 DTS、modem/<id> 的切卡补丁）
 kconf/<轴>/<id>.config         变体需要的目标内核 config 片段（尚未使用）
 sd/gpt-prefix.bin              厂商 GPT 前 34 扇区（分区表模板）
 sd/sd-kernel.its.in            p5 FIT 模板

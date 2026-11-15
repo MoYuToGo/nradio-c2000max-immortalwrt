@@ -1,30 +1,42 @@
 #!/bin/sh
 # MT5700M-CN (3466:3301) NCM bring-up for NRadio C2000-MAX
-# Built-in eSIM is selected by cpe-sel0=1 (DTB default).
+# The physical SIM mux (cpe-sel0) is restored by c2000-simsel from the
+# persisted slot; only modem power is forced here.
 LOG=/tmp/5g-up.log
 exec >>"$LOG" 2>&1
 echo "=== 5g-up start $(cat /proc/sys/kernel/random/boot_id) ==="
+
+# "stop" from /etc/init.d/5g-up sends TERM while at_cmd may still hold a
+# background reader on the AT port.  Take the reader down with us: a leftover
+# `cat /dev/ttyUSB1` would swallow the replies of the next AT user
+# (c2000-simsel stops this script before a SIM switch).
+AT_READER=
+cleanup() {
+	[ -n "$AT_READER" ] && kill "$AT_READER" 2>/dev/null
+}
+trap 'cleanup; exit 0' TERM INT
 
 at_cmd() {
 	local cmd="$1" f="/tmp/at.$$" n=0
 	: >"$f"
 	cat /dev/ttyUSB1 >"$f" 2>/dev/null &
-	local p=$!
+	AT_READER=$!
 	sleep 1
 	printf '%s\r' "$cmd" >/dev/ttyUSB1 2>/dev/null
 	while [ "$n" -lt 8 ]; do
 		grep -qE '(^|[[:space:]])(OK|ERROR|\+CME ERROR)' "$f" 2>/dev/null && break
 		sleep 1; n=$((n+1))
 	done
-	kill "$p" 2>/dev/null
-	wait "$p" 2>/dev/null
+	kill "$AT_READER" 2>/dev/null
+	wait "$AT_READER" 2>/dev/null
+	AT_READER=
 	echo "--- $cmd"
 	tr -d '\r' <"$f" | grep -v '^$'
 	rm -f "$f"
 }
 
-# Built-in eSIM (esimcard1) and modem power
-[ -e /sys/class/gpio/cpe-sel0/value ] && echo 1 >/sys/class/gpio/cpe-sel0/value
+# Modem power.  cpe-sel0 is handled by c2000-simsel below so a saved
+# external-SIM1 selection survives a reboot (the DTB default is high).
 [ -e /sys/class/gpio/cpe-pwr/value ] && echo 1 >/sys/class/gpio/cpe-pwr/value
 
 i=0
@@ -34,6 +46,14 @@ done
 if [ ! -c /dev/ttyUSB1 ]; then
 	echo "ERROR: /dev/ttyUSB1 not present after 90s"
 	exit 1
+fi
+
+# Re-apply the saved physical slot before dialling.  "apply" skips the AT
+# reset when GPIO and AT^SCICHG already match, so the common eSIM case only
+# pays for one status query at boot.
+if [ -x /usr/sbin/c2000-simsel ]; then
+	echo "SIM slot: $(/usr/sbin/c2000-simsel saved 2>/dev/null)"
+	/usr/sbin/c2000-simsel apply /dev/ttyUSB1 || echo "WARN: SIM slot apply failed"
 fi
 
 at_cmd 'ATE0'

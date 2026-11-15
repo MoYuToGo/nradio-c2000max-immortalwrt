@@ -1,0 +1,10 @@
+{
+	"luci-app-c2000-simsel": {
+		"description": "C2000-MAX SIM slot switching (simple 5g-up path)",
+		"write": {
+			"file": {
+				"/usr/sbin/c2000-simsel": [ "exec" ]
+			}
+		}
+	}
+}

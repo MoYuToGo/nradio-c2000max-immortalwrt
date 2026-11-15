@@ -1,0 +1,387 @@
+diff --git a/feeds/qmodem/application/qmodem/files/usr/share/qmodem/cmds/huawei.sh b/feeds/qmodem/application/qmodem/files/usr/share/qmodem/cmds/huawei.sh
+index f47654ae..baebe8d6 100644
+--- a/feeds/qmodem/application/qmodem/files/usr/share/qmodem/cmds/huawei.sh
++++ b/feeds/qmodem/application/qmodem/files/usr/share/qmodem/cmds/huawei.sh
+@@ -141,3 +141,23 @@ cmd_scichg()
+ {
+     at "$1" "AT^SCICHG=$2,$3"
+ }
++
++#query the active USIM channel (hisilicon)
++cmd_scichg_query()
++{
++    at "$1" "AT^SCICHG?"
++}
++
++#SIM channel selector / hot-swap control (hisilicon)
++#$2: first arg  $3: second arg
++cmd_hvsst()
++{
++    at "$1" "AT^HVSST=$2,$3"
++}
++
++#set modem functional mode
++#$2: 0=minimum functionality, 1=full functionality
++cmd_cfun()
++{
++    at "$1" "AT+CFUN=$2"
++}
+diff --git a/feeds/qmodem/application/qmodem/files/usr/share/qmodem/vendor/huawei.sh b/feeds/qmodem/application/qmodem/files/usr/share/qmodem/vendor/huawei.sh
+--- a/feeds/qmodem/application/qmodem/files/usr/share/qmodem/vendor/huawei.sh
++++ b/feeds/qmodem/application/qmodem/files/usr/share/qmodem/vendor/huawei.sh
+@@ -826,8 +826,172 @@
+     unset IFS
+ }
+ 
++# ---------------------------------------------------------------------------
++# NRadio C2000-MAX board-level SIM switching
++#
++# cpe-sel0 (GPIO 48) is a two-way mux; AT^SCICHG selects the modem's internal
++# USIM channel.  Both are required, otherwise "external SIM1" is unreachable
++# and a high-side switch can silently land on the eSIM instead of SIM2:
++#   slot 0 -> cpe-sel0=0 + AT^SCICHG=1,0
++#   slot 6 -> cpe-sel0=1 + AT^SCICHG=0,1
++#   slot 1 -> cpe-sel0=1 + AT^SCICHG=1,0
++# This is board-specific: the two-dimensional GPIO+SCICHG switch only exists
++# on the C2000-MAX.  The GPIO mapping and persistence live in
++# /usr/sbin/c2000-simsel.  AT still goes through qmodem's own at()/cmd_*
++# wrappers so the per-port qmodem lock remains the only writer to
++# /dev/ttyUSB1.
++# ---------------------------------------------------------------------------
++huawei_c2000_max()
++{
++    [ -x /usr/sbin/c2000-simsel ] || return 1
++    [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "nradio,c2000-max" ] && return 0
++    cat /proc/device-tree/compatible 2>/dev/null | tr '\0' '\n' | grep -qx 'nradio,c2000-max'
++}
++
++huawei_c2000_channel()
++{
++    cmd_scichg_query "$at_port" 2>/dev/null |
++        sed -n 's/.*\^SCICHG:[[:space:]]*\([0-9][0-9]*\).*/\1/p' |
++        head -n 1
++}
++
++# The modem has no AT command that reports the physical slot.  Derive it from
++# the GPIO mux plus SCICHG? and fall back to the persisted value.  This is a
++# cached/inferred value; it is not a hardware query.
++huawei_c2000_current_slot()
++{
++    local gpio ch slot
++    gpio=$(/usr/sbin/c2000-simsel gpio-read 2>/dev/null)
++    ch=$(huawei_c2000_channel)
++    case "$gpio" in
++        0) slot=0 ;;
++        1)
++            case "$ch" in
++                0) slot=6 ;;
++                1) slot=1 ;;
++            esac
++            ;;
++    esac
++    [ -n "$slot" ] || slot=$(/usr/sbin/c2000-simsel saved 2>/dev/null)
++    [ -n "$slot" ] || slot=1
++    echo "$slot"
++}
++
++huawei_c2000_cpin_ready()
++{
++    local r i
++    i=0
++    while [ "$i" -lt 6 ]; do
++        r=$(cmd_cpin_query "$at_port" 2>/dev/null | tr -d '\r')
++        case "$r" in
++            *'+CPIN: READY'*) return 0 ;;
++            *'+CPIN: SIM PIN'*|*'+CPIN: SIM PUK'*) return 0 ;;
++        esac
++        sleep 1
++        i=$((i + 1))
++    done
++    return 1
++}
++
++# 0 = applied and SIM ready, 3 = applied but no SIM, 1 = hard failure.
++huawei_c2000_apply_slot()
++{
++    local slot=$1 pair a b r hvsst11
++    case "$slot" in
++        0|6|1) ;;
++        *) echo "invalid slot"; return 1 ;;
++    esac
++    pair=$(/usr/sbin/c2000-simsel scichg "$slot") || return 1
++    a=${pair%,*}
++    b=${pair#*,}
++
++    /usr/sbin/c2000-simsel gpio "$slot" || {
++        echo "cpe-sel0 write failed"
++        return 1
++    }
++
++    # SCICHG is the only response that matters.  On this MT5700 firmware
++    # AT^HVSST=1,0 answers +CME ERROR: 787 even for a valid switch, and
++    # AT^HVSST=1,1 answers +CME ERROR: 13 when the target slot is empty.
++    # The vendor cpetools ignores both HVSST replies and checks only SCICHG,
++    # then does a CFUN cycle.  Use AT+CPIN? as the real result check instead.
++    r=$(cmd_scichg "$at_port" "$a" "$b" | tr -d '\r')
++    case "$r" in *OK*) ;; *) echo "AT^SCICHG failed: $r"; return 1 ;; esac
++
++    r=$(cmd_hvsst "$at_port" 1 0 | tr -d '\r')
++    sleep 1
++    r=$(cmd_hvsst "$at_port" 1 1 | tr -d '\r')
++    r=$(cmd_cfun "$at_port" 0 | tr -d '\r')
++    sleep 1
++    r=$(cmd_cfun "$at_port" 1 | tr -d '\r')
++
++    # CME 13 ("SIM failure") is the only reliable empty-slot signal here.
++    # Query it after the CFUN cycle: right after SCICHG the modem still
++    # reports readiness for the previous slot, and AT+CPIN? can also answer
++    # +CPIN: READY before the old slot has been torn down.
++    sleep 2
++    hvsst11=$(cmd_hvsst "$at_port" 1 1 | tr -d '\r')
++    case "$hvsst11" in
++        *'+CME ERROR: 13'*) return 3 ;;
++    esac
++    huawei_c2000_cpin_ready || return 3
++    return 0
++}
++
++huawei_c2000_set_slot()
++{
++    local target=$1 old rc
++    old=$(/usr/sbin/c2000-simsel saved 2>/dev/null)
++    case "$old" in
++        0|6|1) ;;
++        *) old=$(huawei_c2000_current_slot) ;;
++    esac
++
++    huawei_c2000_apply_slot "$target"
++    rc=$?
++    case "$rc" in
++        0)
++            /usr/sbin/c2000-simsel save "$target" 2>/dev/null
++            echo "OK"
++            return 0
++            ;;
++        3)
++            # The target slot is empty.  Keep the user's selection: the
++            # physical mux really did move, so silently rolling back would
++            # hide that and the next boot would disagree with the UI.
++            /usr/sbin/c2000-simsel save "$target" 2>/dev/null
++            echo "WARN:目标卡槽 $target 没有检测到 SIM"
++            return 0
++            ;;
++        *)
++            # Hard GPIO/SCICHG failure: try to put the old slot back so the
++            # modem is not left between two mux states.
++            if [ -n "$old" ] && [ "$old" != "$target" ]; then
++                huawei_c2000_apply_slot "$old" >/dev/null 2>&1
++            fi
++            echo "failed to apply slot $target"
++            return 1
++            ;;
++    esac
++}
++
+ # get sim switch capabilities
+ sim_switch_capabilities(){
++    if huawei_c2000_max; then
++        json_add_string "supportSwitch" "1"
++        json_add_string "ExtraInfo" "Huawei Modem does not support querying SIM slot capabilities via AT commands.Slot display may be incorrect."
++        json_add_array "simSlots"
++        json_add_string "" "0"
++        json_add_string "" "6"
++        json_add_string "" "1"
++        json_close_array
++        json_add_object "simSlotNames"
++        json_add_string "0" "外置 SIM1"
++        json_add_string "6" "外置 SIM2"
++        json_add_string "1" "内置 eSIM"
++        json_close_object
++        return
++    fi
+     json_add_string "supportSwitch" "1"
+     json_add_string "ExtraInfo" "Huawei Modem does not support querying SIM slot capabilities via AT commands.Slot display may be incorrect."
+     json_add_array "simSlots"
+@@ -837,6 +1001,13 @@
+ }
+ 
+ get_sim_slot(){
++    if huawei_c2000_max; then
++        # Cached/inferred: GPIO + SCICHG?; never a hardware slot query.
++        sim_slot=$(huawei_c2000_current_slot)
++        echo "$sim_slot" > /tmp/huawei_sim_slot_$config_section
++        json_add_string "sim_slot" "$sim_slot"
++        return
++    fi
+     #local at_command="AT^HVSST?"
+ 	#sim_slot=$(at $at_port $at_command | grep "HVSST:" | awk -F',' '{print $3}' | xargs)
+     sim_slot=$(cat /tmp/huawei_sim_slot_$config_section)||sim_slot="0" && echo "$sim_slot" > /tmp/huawei_sim_slot_$config_section
+@@ -844,8 +1015,22 @@
+ }
+ 
+ set_sim_slot(){
+-    local sim_slot=$1
++    local sim_slot=$1 rc
+     echo "$sim_slot" > /tmp/huawei_sim_slot_$config_section
++    if huawei_c2000_max; then
++        response=$(huawei_c2000_set_slot "$sim_slot")
++        rc=$?
++        C2000_SWITCH_MESSAGE="$response"
++        json_add_string "result" "$response"
++        if [ "$rc" = 0 ]; then
++            return 0
++        fi
++        actual=$(/usr/sbin/c2000-simsel saved 2>/dev/null)
++        case "$actual" in
++            0|6|1) echo "$actual" > /tmp/huawei_sim_slot_$config_section ;;
++        esac
++        return 1
++    fi
+     case $platform in
+         "unisoc")
+             response=$(cmd_simswitch_set "$at_port" "$sim_slot" | xargs)
+diff --git a/feeds/qmodem/application/qmodem/files/usr/libexec/rpcd/qmodem b/feeds/qmodem/application/qmodem/files/usr/libexec/rpcd/qmodem
+--- a/feeds/qmodem/application/qmodem/files/usr/libexec/rpcd/qmodem
++++ b/feeds/qmodem/application/qmodem/files/usr/libexec/rpcd/qmodem
+@@ -1075,15 +1075,23 @@
+                 json_init
+                 switch_status=1
+                 redial_status=1
+-                if set_sim_slot "$slot"; then
+-                    switch_status=0
++                sim_message=
++                C2000_SWITCH_MESSAGE=
++                set_sim_slot "$slot" >/dev/null
++                switch_status=$?
++                sim_message=${C2000_SWITCH_MESSAGE:-}
++                if [ "$switch_status" = "0" ]; then
+                     /etc/init.d/qmodem_network redial "$config_section" >/dev/null 2>&1
+                     redial_status=$?
+                 fi
+                 success=0
+                 [ "$switch_status" = "0" ] && [ "$redial_status" = "0" ] && success=1
++                sim_warning=0
++                case "$sim_message" in WARN*) sim_warning=1 ;; esac
+                 json_add_boolean "success" "$success"
+                 json_add_string "redial" "$redial_status"
++                json_add_string "message" "$sim_message"
++                json_add_boolean "warning" "$sim_warning"
+                 json_dump
+                 ;;
+             
+diff --git a/feeds/qmodem/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/sim_switch.js b/feeds/qmodem/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/sim_switch.js
+--- a/feeds/qmodem/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/sim_switch.js
++++ b/feeds/qmodem/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/sim_switch.js
+@@ -113,6 +113,7 @@
+ 			var supported = supportResult && supportResult.supportSwitch === '1';
+ 			var currentSlot = slotResult && slotResult.sim_slot ? slotResult.sim_slot : 'N/A';
+ 			var slots = (supportResult && Array.isArray(supportResult.simSlots)) ? supportResult.simSlots : [];
++			self._slotNames = (supportResult && supportResult.simSlotNames) ? supportResult.simSlotNames : {};
+ 			var hideButtons = !supported || currentSlot === 'N/A' || slots.length === 0;
+ 			
+ 			// Update status
+@@ -124,7 +125,7 @@
+ 			]));
+ 			statusInfo.push(E('div', { 'style': 'margin-top: 5px;' }, [
+ 				E('strong', {}, _('Current SIM Slot') + ': '),
+-				E('span', {}, self.formatSlotDisplay(currentSlot))
++				E('span', {}, self.formatSlotDisplay(currentSlot, self._slotNames))
+ 			]));
+ 			
+ 			dom.content(statusField, statusInfo);
+@@ -133,7 +134,7 @@
+ 			var btns = [];
+ 			if (!hideButtons) {
+ 				slots.forEach(function(slotVal, idx) {
+-					var label = _('Slot %s').format(slotVal);
++					var label = self._slotNames[slotVal] ? _(self._slotNames[slotVal]) : _('Slot %s').format(slotVal);
+ 					var btn = E('button', {
+ 						'class': 'btn cbi-button' + (currentSlot == slotVal ? ' cbi-button-positive' : ' cbi-button-action'),
+ 						'data-slot': slotVal,
+@@ -171,9 +172,11 @@
+ 		return container;
+ 	},
+ 
+-	formatSlotDisplay: function(slot) {
++	formatSlotDisplay: function(slot, names) {
+ 		if (!slot)
+ 			return 'N/A';
++		if (names && names[slot])
++			return _(names[slot]);
+ 		return _('Slot %s').format(slot);
+ 	},
+ 
+@@ -193,9 +196,34 @@
+ 			// Re-enable buttons
+ 			(buttons || []).forEach(function(b){ b.disabled = false; b.style.opacity = ''; });
+ 			
+-			if (result && result.success === true) {
++			var message = result && (result.message || result.result)
++				? String(result.message || result.result) : '';
++			var warning = !!(result && (result.warning || /^WARN/.test(message)));
++			var warningText = warning ? message.replace(/^WARN:\s*/, '') : '';
++			var names = self._slotNames || {};
++			var slotLabel = names[slot] ? _(names[slot]) : _('Slot %s').format(slot);
++			
++			if (warning) {
++				/* The slot was applied but the target has no SIM.  qmodem's
++				 * redial step may fail in that case, so result.success can be
++				 * false; show a warning instead of a failed switch. */
++				var warningNodes = [
++					E('span', {}, _('SIM slot switched to %s, but no SIM was detected.').format(slotLabel))
++				];
++				if (warningText) {
++					warningNodes.push(E('br'));
++					warningNodes.push(E('span', { 'style': 'font-size: 0.9em;' }, warningText));
++				}
++				dom.content(resultField, E('div', { 'class': 'alert-message warning' }, warningNodes));
++				
++				// Update button styles to reflect new slot
++				(buttons || []).forEach(function(b){
++					var bs = b.getAttribute('data-slot');
++					b.className = 'btn cbi-button' + (bs == slot ? ' cbi-button-positive' : ' cbi-button-action');
++				});
++			} else if (result && result.success === true) {
+ 				dom.content(resultField, E('div', { 'class': 'alert-message success' }, [
+-					E('span', {}, _('SIM slot switched to Slot %s successfully.').format(slot)),
++					E('span', {}, _('SIM slot switched to %s successfully.').format(slotLabel)),
+ 					E('br'),
+ 					E('span', { 'style': 'font-size: 0.9em;' }, 
+ 						_('Note: Some modems may require a reboot for the change to take effect.'))
+diff --git a/feeds/qmodem/luci/luci-app-qmodem-next/po/zh_Hans/luci-app-qmodem-next.po b/feeds/qmodem/luci/luci-app-qmodem-next/po/zh_Hans/luci-app-qmodem-next.po
+--- a/feeds/qmodem/luci/luci-app-qmodem-next/po/zh_Hans/luci-app-qmodem-next.po
++++ b/feeds/qmodem/luci/luci-app-qmodem-next/po/zh_Hans/luci-app-qmodem-next.po
+@@ -2437,8 +2437,12 @@
+ msgstr "正在切换SIM卡槽..."
+ 
+ # Source: view/qmodem/sim_switch.js
+-msgid "SIM slot switched to Slot %s successfully."
+-msgstr "SIM卡槽已成功切换到卡槽%s。"
++msgid "SIM slot switched to %s successfully."
++msgstr "SIM卡槽已成功切换到%s。"
++
++# Source: view/qmodem/sim_switch.js
++msgid "SIM slot switched to %s, but no SIM was detected."
++msgstr "SIM卡槽已切换到%s，但未检测到SIM卡。"
+ 
+ # Source: view/qmodem/sim_switch.js
+ msgid "Note: Some modems may require a reboot for the change to take effect."
+diff --git a/feeds/qmodem/luci/luci-app-qmodem-next/po/template/qmodem-next.po b/feeds/qmodem/luci/luci-app-qmodem-next/po/template/qmodem-next.po
+--- a/feeds/qmodem/luci/luci-app-qmodem-next/po/template/qmodem-next.po
++++ b/feeds/qmodem/luci/luci-app-qmodem-next/po/template/qmodem-next.po
+@@ -2882,9 +2882,14 @@
+ msgstr ""
+ 
+ #: view/qmodem/sim_switch.js:198
+-msgid "SIM slot switched to Slot %s successfully."
++msgid "SIM slot switched to %s successfully."
+ msgstr ""
+ 
++#: view/qmodem/sim_switch.js:198
++msgid "SIM slot switched to %s, but no SIM was detected."
++msgstr ""
++
++
+ #: view/qmodem/settings.js:363
+ msgid "SMS AT Port"
+ msgstr ""

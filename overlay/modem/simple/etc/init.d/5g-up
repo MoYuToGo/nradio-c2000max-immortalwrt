@@ -2,6 +2,39 @@
 START=99
 STOP=10
 
+PIDFILE=/var/run/5g-up.pid
+
+# Only accept a pid that still belongs to 5g-up: the pidfile can outlive the
+# script, and a recycled pid must not be killed by "stop".
+running_pid() {
+	local pid
+	pid=$(cat "$PIDFILE" 2>/dev/null)
+	[ -n "$pid" ] || return 1
+	tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q '5g-up' || {
+		rm -f "$PIDFILE"
+		return 1
+	}
+	printf '%s\n' "$pid"
+}
+
 start() {
 	/usr/sbin/5g-up &
+	echo $! >"$PIDFILE"
+}
+
+stop() {
+	local pid i=0
+	pid=$(running_pid) || { rm -f "$PIDFILE"; return 0; }
+	# 5g-up traps TERM and closes its /dev/ttyUSB1 reader before exiting, so
+	# the port is free for the next AT user (c2000-simsel stops us before a
+	# SIM switch).
+	kill "$pid" 2>/dev/null
+	while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 5 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	# Only force it if it is still the same process (pid may be reused).
+	kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
+	rm -f "$PIDFILE"
+	return 0
 }

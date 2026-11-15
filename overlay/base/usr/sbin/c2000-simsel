@@ -1,0 +1,517 @@
+#!/bin/sh
+# c2000-simsel - NRadio C2000-MAX (WT9303) SIM slot helper.
+#
+# Slots use the numbering the vendor / Mwrt images use:
+#
+#   slot 0 = external SIM1 (back)   cpe-sel0 = 0  AT^SCICHG = 1,0
+#   slot 6 = external SIM2 (front)  cpe-sel0 = 1  AT^SCICHG = 0,1
+#   slot 1 = internal eSIM          cpe-sel0 = 1  AT^SCICHG = 1,0
+#
+# cpe-sel0 (GPIO 48) is only a two-way mux.  On the high side the modem's
+# USIM channel decides between SIM2 and the eSIM, so a real slot switch must
+# write both dimensions, exactly like Mwrt's mt5700m.sh and xshark's
+# embed_simcard do.  The AT order used here is:
+#
+#   AT^SCICHG -> AT^HVSST=1,0 -> sleep 1 -> AT^HVSST=1,1
+#             -> AT+CFUN=0 -> sleep 1 -> AT+CFUN=1
+#
+# The modem cannot report which physical slot is selected.  The UI reports the
+# persisted UCI choice as the current slot; it is a cached value, not a
+# hardware query.  Boot/5g-up still use AT^SCICHG? internally to skip a
+# needless reset when the modem is already on the requested slot.
+#
+# This helper owns the board mapping, GPIO access and the persisted choice.
+# The "simple" 5g-up stack also uses it to run the standalone AT sequence.
+# qmodem / mt5700 / 5gmodem must send the AT sequence through their own AT
+# channel and lock (they already own /dev/ttyUSB1); they only call "gpio"
+# and "scichg" here, to avoid a second process fighting for the port.
+#
+# Usage:
+#   c2000-simsel slots
+#   c2000-simsel name <slot>
+#   c2000-simsel gpio <slot>        write cpe-sel0 only, no AT
+#   c2000-simsel gpio-read          print 0/1
+#   c2000-simsel scichg <slot>      print "a,b" for AT^SCICHG
+#   c2000-simsel save <slot>        persist the choice in UCI
+#   c2000-simsel saved              print the persisted slot
+#   c2000-simsel status [port]      key=value status (cached slot, no AT probe)
+#   c2000-simsel switch <slot> [port]
+#                                   0=SIM ready, 3=switched but no SIM, 1=failed
+#                                   (synchronous; may take 20-40s)
+#   c2000-simsel switch-start <slot> [port]
+#                                   start the switch in the background, 0=started,
+#                                   4=another background switch is already running
+#   c2000-simsel switch-status      key=value progress of the background switch
+#   c2000-simsel apply [port]       switch only when status differs
+#   c2000-simsel restore-gpio       boot-time GPIO restore, no AT
+#   c2000-simsel reconnect          restart the simple 5g-up path
+#
+# "switch" and "switch-start" stop the simple stack's 5g-up dialer before the
+# AT probe (it owns /dev/ttyUSB1 without taking this lock) and start it again
+# on the old slot if the switch fails hard.  "apply" is called BY 5g-up and
+# therefore never stops it.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+SEL=/sys/class/gpio/cpe-sel0/value
+LOCK=/var/lock/c2000-simsel.lock
+STATE=/tmp/c2000-simsel.switch
+SPID=/tmp/c2000-simsel.switch.pid
+DEFAULT_PORT=/dev/ttyUSB1
+DEFAULT_SLOT=1
+
+log() { logger -t c2000-simsel "$*" 2>/dev/null; }
+die() { echo "c2000-simsel: $*" >&2; log "$*"; exit 1; }
+
+supported() {
+	if [ -r /proc/device-tree/compatible ] &&
+	   tr '\0' '\n' </proc/device-tree/compatible 2>/dev/null | grep -qx 'nradio,c2000-max'; then
+		return 0
+	fi
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'nradio,c2000-max' ]
+}
+
+is_slot() {
+	case "$1" in
+		0|6|1) return 0 ;;
+	esac
+	return 1
+}
+
+slot_gpio() {
+	case "$1" in
+		0) echo 0 ;;
+		6|1) echo 1 ;;
+		*) return 1 ;;
+	esac
+}
+
+slot_scichg() {
+	case "$1" in
+		0) echo '1,0' ;;
+		6) echo '0,1' ;;
+		1) echo '1,0' ;;
+		*) return 1 ;;
+	esac
+}
+
+slot_name() {
+	case "$1" in
+		0) echo '外置 SIM1' ;;
+		6) echo '外置 SIM2' ;;
+		1) echo '内置 eSIM' ;;
+		*) return 1 ;;
+	esac
+}
+
+saved_slot() {
+	local s
+	s=$(uci -q get c2000-simsel.main.slot 2>/dev/null)
+	is_slot "$s" || s=$DEFAULT_SLOT
+	echo "$s"
+}
+
+save_slot() {
+	is_slot "$1" || return 1
+	uci -q set c2000-simsel.main=simsel 2>/dev/null || return 1
+	uci -q set "c2000-simsel.main.slot=$1" 2>/dev/null || return 1
+	uci -q commit c2000-simsel 2>/dev/null || return 1
+	return 0
+}
+
+gpio_read() {
+	[ -e "$SEL" ] || return 1
+	cat "$SEL" 2>/dev/null
+}
+
+gpio_write() {
+	local v got i
+	is_slot "$1" || return 2
+	v=$(slot_gpio "$1") || return 2
+	i=0
+	while [ ! -e "$SEL" ] && [ "$i" -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e "$SEL" ] || { log "cpe-sel0 is not exported ($SEL missing)"; return 1; }
+	printf '%s\n' "$v" >"$SEL" 2>/dev/null || {
+		log "cannot write $SEL"
+		return 1
+	}
+	got=$(gpio_read) || got=''
+	[ "$got" = "$v" ] || {
+		log "cpe-sel0 readback '$got' != '$v'"
+		return 1
+	}
+	log "cpe-sel0=$v (slot $1, $(slot_name "$1"))"
+	return 0
+}
+
+# Send one AT command on a plain tty.  This is deliberately the same
+# "open reader, write, wait for a final result code" approach that the
+# legacy 5g-up script has always used on this board: it needs no extra
+# tools, and "simple" does not install tom_modem/sms_tool.
+at_cmd() {
+	local port=$1 cmd=$2 wait=${3:-8} f pid n out
+	[ -c "$port" ] || return 1
+	f=$(mktemp /tmp/c2000-at.XXXXXX 2>/dev/null) || return 1
+	cat "$port" >"$f" 2>/dev/null &
+	pid=$!
+	sleep 1
+	printf '%s\r' "$cmd" >"$port" 2>/dev/null
+	n=0
+	while [ "$n" -lt "$wait" ]; do
+		grep -qE '(^|[[:space:]])(OK|ERROR|\+CME ERROR|\+CMS ERROR)' "$f" 2>/dev/null && break
+		sleep 1
+		n=$((n + 1))
+	done
+	kill "$pid" 2>/dev/null
+	wait "$pid" 2>/dev/null
+	out=$(tr -d '\r' <"$f" 2>/dev/null)
+	rm -f "$f"
+	printf '%s\n' "$out"
+	case "$out" in
+		*ERROR*|*'+CME ERROR'*|*'+CMS ERROR'*) return 1 ;;
+		*OK*) return 0 ;;
+	esac
+	return 1
+}
+
+lock_acquire() {
+	local timeout=${1:-45} i=0
+	mkdir -p /var/lock 2>/dev/null
+	exec 9>"$LOCK" || return 1
+	# BusyBox flock has no -w timeout option.  Poll with -n instead, so the
+	# helper works on the shipped busybox as well as util-linux hosts.
+	while ! flock -n 9 2>/dev/null; do
+		[ "$i" -ge "$timeout" ] && return 1
+		sleep 1
+		i=$((i + 1))
+	done
+	return 0
+}
+
+wait_port() {
+	local i=0
+	[ -n "$1" ] || return 1
+	while [ ! -c "$1" ] && [ "$i" -lt 30 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -c "$1" ]
+}
+
+# The simple stack's dialer is not a lock participant: 5g-up reads/writes
+# /dev/ttyUSB1 with a bare `cat`, and a leftover reader would eat our replies.
+# Take the port away from it before the AT sequence.  No-op on the variants
+# that do not install /etc/init.d/5g-up (qmodem / mt5700 / 5gmodem).
+stop_5gup() {
+	[ -x /etc/init.d/5g-up ] || return 1
+	/etc/init.d/5g-up stop >/dev/null 2>&1
+	# 5g-up traps TERM and closes its AT reader; let it finish.
+	sleep 1
+	return 0
+}
+
+start_5gup() {
+	[ -x /etc/init.d/5g-up ] || return 1
+	# Must not inherit rpcd's exec pipes: otherwise the ubus call (and the
+	# LuCI XHR) waits for the service to finish.  See "reconnect" below.
+	/etc/init.d/5g-up restart </dev/null >>/tmp/5g-up-restart.log 2>&1
+}
+
+scichg_channel() {
+	local out
+	out=$(at_cmd "$1" 'AT^SCICHG?' 5)
+	printf '%s\n' "$out" |
+		sed -n 's/.*\^SCICHG:[[:space:]]*\([0-9][0-9]*\).*/\1/p' |
+		head -n 1
+}
+
+cpin_ready() {
+	local port=$1 i out
+	i=0
+	while [ "$i" -lt 6 ]; do
+		out=$(at_cmd "$port" 'AT+CPIN?' 5)
+		case "$out" in
+			*'+CPIN: READY'*) return 0 ;;
+			*'+CPIN: SIM PIN'*|*'+CPIN: SIM PUK'*) return 0 ;;
+		esac
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
+# The caller must already hold the c2000-simsel lock.
+# Returns 0 when the target is applied and CPIN is ready, 3 when the slot was
+# applied but the target has no usable SIM, 1 on a hard GPIO/SCICHG failure.
+apply_slot() {
+	local slot=$1 port=$2 pair a b hvsst11
+	is_slot "$slot" || return 2
+	pair=$(slot_scichg "$slot") || return 1
+	a=${pair%,*}
+	b=${pair#*,}
+
+	gpio_write "$slot" || return 1
+	log "switching to slot $slot (gpio=$(slot_gpio "$slot"), scichg=$a,$b)"
+
+	# SCICHG is the command whose result matters.  On this MT5700 firmware
+	# AT^HVSST=1,0 answers +CME ERROR: 787 even for a valid switch, and
+	# AT^HVSST=1,1 answers +CME ERROR: 13 when the target slot has no card.
+	# The vendor cpetools ignores both HVSST replies; use AT+CPIN? as the
+	# real result check instead.
+	at_cmd "$port" "AT^SCICHG=$a,$b" 8 >/dev/null || {
+		log 'AT^SCICHG failed'
+		return 1
+	}
+	at_cmd "$port" 'AT^HVSST=1,0' 8 >/dev/null
+	sleep 1
+	at_cmd "$port" 'AT^HVSST=1,1' 8 >/dev/null
+	at_cmd "$port" 'AT+CFUN=0' 8 >/dev/null
+	sleep 1
+	at_cmd "$port" 'AT+CFUN=1' 12 >/dev/null
+
+	# Query CME 13 after the CFUN cycle: right after SCICHG the modem still
+	# reports readiness for the previous slot, and AT+CPIN? can also answer
+	# +CPIN: READY before the old slot has been torn down.
+	sleep 2
+	hvsst11=$(at_cmd "$port" 'AT^HVSST=1,1' 8)
+	case "$hvsst11" in
+		*'+CME ERROR: 13'*)
+			log "slot $slot reports CME 13 (no SIM)"
+			return 3
+			;;
+	esac
+	cpin_ready "$port" || {
+		log "slot $slot applied but AT+CPIN? is not ready"
+		return 3
+	}
+	return 0
+}
+
+switch_slot() {
+	local slot=$1 port=${2:-$DEFAULT_PORT} skip_stop=${3:-} old rc stopped=0
+	is_slot "$slot" || { echo "bad slot: $slot" >&2; return 2; }
+
+	lock_acquire 45 || { log 'another switch is already running'; return 1; }
+
+	# The dialer would race our AT sequence and its reader would steal the
+	# replies; stop it before the probe.  apply_saved passes skip_stop because
+	# it runs inside 5g-up itself and must not kill its own parent.
+	if [ -z "$skip_stop" ] && stop_5gup; then
+		stopped=1
+	fi
+	wait_port "$port" || {
+		log "AT port $port is not ready"
+		[ "$stopped" = 1 ] && start_5gup
+		return 1
+	}
+
+	# Probe the modem before touching the mux: a dead/half-enumerated modem
+	# should not leave cpe-sel0 pointing at the other slot.
+	at_cmd "$port" 'AT' 4 >/dev/null || {
+		log 'modem did not answer AT'
+		[ "$stopped" = 1 ] && start_5gup
+		return 1
+	}
+
+	old=$(saved_slot)
+	apply_slot "$slot" "$port"
+	rc=$?
+
+	case "$rc" in
+		0)
+			save_slot "$slot" || log 'warning: slot was switched but not persisted'
+			log "slot $slot selected ($(slot_name "$slot"))"
+			echo "slot $slot selected ($(slot_name "$slot"))"
+			return 0
+			;;
+		3)
+			# Empty target: keep the selection.  The physical mux really did
+			# move, so rolling back would hide that the user's choice was
+			# applied and make the next boot disagree with the UI.  Leave the
+			# dialer stopped: there is nothing to dial until a SIM is put in.
+			save_slot "$slot" || log 'warning: slot was switched but not persisted'
+			log "warning: slot $slot has no SIM"
+			echo "warning: target slot $slot has no SIM (AT+CPIN? not ready)"
+			return 3
+			;;
+		*)
+			# Hard GPIO/SCICHG failure: try to restore the old slot so the
+			# modem is not left between two mux states.
+			if [ "$old" != "$slot" ] && apply_slot "$old" "$port" >/dev/null 2>&1; then
+				log "switch to slot $slot failed; restored slot $old"
+			fi
+			# We stopped the dialer for the switch; bring it back on the
+			# restored slot so a failed switch does not leave the router
+			# offline.
+			[ "$stopped" = 1 ] && start_5gup
+			log "failed to switch to slot $slot"
+			echo "failed to switch to slot $slot" >&2
+			return 1
+			;;
+	esac
+}
+
+switch_running() {
+	local pid
+	[ -r "$SPID" ] || return 1
+	pid=$(cat "$SPID" 2>/dev/null)
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+# Asynchronous switch for LuCI.  The full AT sequence takes 20-40 seconds,
+# which is longer than both the LuCI RPC timeout (20s) and rpcd's exec
+# timeout (30s on this image), so the HTTP request must not wait for it.
+# The child writes its result to $STATE; switch-status only reads that file.
+switch_start() {
+	local slot=$1 port=${2:-$DEFAULT_PORT} rc msg
+	is_slot "$slot" || { echo "bad slot: $slot" >&2; return 2; }
+	if switch_running; then
+		log 'another switch is already running'
+		echo 'another switch is already running' >&2
+		return 4
+	fi
+
+	rm -f "$STATE" "$STATE.tmp" "$SPID"
+	printf 'state=running\nslot=%s\n' "$slot" >"$STATE"
+
+	(
+		rc=1
+		msg=$(switch_slot "$slot" "$port" 2>&1)
+		rc=$?
+		# Release the flock before publishing "done", so the reconnect
+		# path in 5g-up cannot race against the finishing switch.
+		exec 9>&- 2>/dev/null
+		{
+			printf 'state=done\n'
+			printf 'slot=%s\n' "$slot"
+			printf 'rc=%s\n' "$rc"
+			printf 'msg=%s\n' "$(printf '%s' "$msg" | tr '\n' ' ')"
+		} >"$STATE.tmp"
+		mv -f "$STATE.tmp" "$STATE"
+		rm -f "$SPID"
+	) </dev/null >/dev/null 2>&1 &
+
+	echo $! >"$SPID"
+	return 0
+}
+
+switch_status() {
+	local st
+	st=$(sed -n 's/^state=//p' "$STATE" 2>/dev/null | head -n 1)
+
+	case "$st" in
+		done)
+			# Publish the result as soon as it is written: the worker has
+			# already released the lock at this point.
+			cat "$STATE"
+			return 0
+			;;
+	esac
+
+	if switch_running; then
+		echo 'state=running'
+		sed -n 's/^slot=/slot=/p' "$STATE" 2>/dev/null
+		return 0
+	fi
+
+	# The worker writes done then removes the pid file; a status read that
+	# started just before the done write can see state=running with the pid
+	# already gone.  Re-read before declaring a crash.
+	st=$(sed -n 's/^state=//p' "$STATE" 2>/dev/null | head -n 1)
+
+	case "$st" in
+		done)
+			cat "$STATE"
+			;;
+		running)
+			# The worker is gone without writing a result (killed or
+			# crashed).  Report a failure instead of leaving the UI
+			# polling until its own timeout.
+			echo 'state=done'
+			echo 'rc=1'
+			echo 'msg=switch process exited unexpectedly'
+			;;
+		*)
+			echo 'state=idle'
+			;;
+	esac
+}
+
+# LuCI page load must stay instant: do not talk to the modem here.  The
+# physical slot cannot be queried reliably anyway, so report the persisted
+# UCI choice and a raw GPIO readback only.  The switch path still uses AT.
+status() {
+	local gpio slot
+	gpio=$(gpio_read 2>/dev/null) || gpio='?'
+	slot=$(saved_slot)
+	echo 'supported=1'
+	echo "gpio=$gpio"
+	echo 'scichg=-'
+	echo "slot=$slot"
+	echo "saved=$slot"
+}
+
+apply_saved() {
+	local port=${1:-$DEFAULT_PORT} slot pair a ch rc
+	slot=$(saved_slot)
+	lock_acquire 45 || { log 'another switch is already running'; return 1; }
+	gpio_write "$slot" || return 1
+	if [ -c "$port" ]; then
+		ch=$(scichg_channel "$port")
+		pair=$(slot_scichg "$slot")
+		a=${pair%,*}
+		if [ "$ch" = "$a" ]; then
+			log "slot $slot is already active"
+			return 0
+		fi
+	fi
+	# skip_stop=1: this runs inside 5g-up, which must not be stopped here.
+	switch_slot "$slot" "$port" 1
+	rc=$?
+	# Boot-time no-SIM is a warning, not a fatal error: leave the saved slot
+	# applied and let the modem report its own SIM state.
+	[ "$rc" = 3 ] && return 0
+	return "$rc"
+}
+
+restore_gpio() {
+	local slot
+	slot=$(saved_slot)
+	gpio_write "$slot" || return 1
+	log "boot GPIO restored for slot $slot"
+}
+
+supported || die 'this is not a NRadio C2000-MAX (missing board compatible)'
+
+cmd=${1:-status}
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+	slots) echo '0 6 1' ;;
+	name) slot_name "$1" || exit 2 ;;
+	gpio) gpio_write "$1" ;;
+	gpio-read) gpio_read || exit 1 ;;
+	scichg) slot_scichg "$1" || exit 2 ;;
+	save) save_slot "$1" || exit 1 ;;
+	saved) saved_slot ;;
+	status) status "$1" ;;
+	switch) switch_slot "$1" "$2" ;;
+	switch-start) switch_start "$1" "$2" ;;
+	switch-status) switch_status ;;
+	apply) apply_saved "$1" ;;
+	restore-gpio) restore_gpio ;;
+	reconnect)
+		start_5gup || {
+			echo 'c2000-simsel: cannot restart 5g-up (not installed or restart failed)' >&2
+			exit 1
+		}
+		;;
+	*)
+		echo "usage: c2000-simsel {slots|name|gpio|gpio-read|scichg|save|saved|status|switch|switch-start|switch-status|apply|restore-gpio|reconnect} [slot] [port]" >&2
+		exit 2
+		;;
+esac

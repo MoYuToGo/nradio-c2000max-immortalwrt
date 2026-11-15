@@ -1,0 +1,6 @@
+config simsel 'main'
+	# Persisted physical SIM slot.  The value uses the vendor/Mwrt numbering:
+	#   0 = external SIM1 (back), 6 = external SIM2 (front), 1 = internal eSIM
+	# The default stays 1, matching the DTS gpio-export default (cpe-sel0=1)
+	# and the historical behaviour of the simple 5g-up stack.
+	option slot '1'
