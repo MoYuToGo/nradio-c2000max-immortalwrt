@@ -125,7 +125,7 @@ mac80211/cfg80211 来自 backports **6.18.55**，都不产生内核树补丁。
 | `&gmac0` | `disabled` | 板上没有第二个 PHY（Airoha EN8811H 不存在） |
 | `&gmac1` | `phy-mode="internal"`、`phy15` | 唯一的 2.5G 口 = `eth0` |
 | `&gmac2` | `disabled` | HNAT 虚拟口不用 |
-| `&pcie0` | `pinctrl-0=<&pcie0_pins>`、`reset-gpios=<&pio 38 ...>` | Wi-Fi 芯片 PERST# |
+| `&pcie0` | `pinctrl-0=<&pcie0_pins>`、`reset-gpios=<&pio 38 ...>` | Wi-Fi 芯片 PERST#（属性名待修：本内核读 `wifi-reset-gpios`，见 `HARDWARE.md`） |
 | `&pcie0` 时钟 | **5 个**：`pl_250m`、`tl_26m`、`peri_26m`、`top_133m`、**`pextp_clk`** | 关键 |
 | `mt7990@0,0` | `nvmem-cells=<&eeprom_factory_0>` | 使用板上校准数据 |
 | `chosen/bootargs` | 含 **`clk_ignore_unused`**、`root=PARTLABEL=rootfs` | 见下 |

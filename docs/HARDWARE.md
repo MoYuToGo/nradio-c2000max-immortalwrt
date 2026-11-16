@@ -5,13 +5,18 @@
 | 项 | 规格 |
 |---|---|
 | 型号 | NRadio C2000-MAX（丝印 WT9303） |
-| SoC | MediaTek **MT7987A**（4× Cortex-A53） |
+| SoC | MediaTek **MT7987B**（2× Cortex-A53） |
 | 内存 | 512 MB DDR（DTS `memory` 需从 256 MB 改为 512 MB） |
 | 闪存 | 32 MiB SPI NOR |
 | 以太网 | **1 个 2.5G RJ45**，接 MT7987 内置 PHY |
 | Wi-Fi | MediaTek **MT7990 / MT7993**，PCI ID `14c3:7993`，PCIe |
 | 蜂窝 | **MT5700M-CN**，USB `3466:3301`，NCM + AT |
 | 存储扩展 | microSD（U-Boot 已设 `boot_from_sd=1`） |
+
+> SoC 变体按实机认定：BL2 打印 `CPU: MT7987B`，`/proc/cpuinfo` 只有 2 个 processor。
+> 厂商 DT 与现用 DTS 的 `compatible` 仍写 `mediatek,mt7987a`（文件名也沿用
+> `mt7987a-...`），那是已知待修项，不代表芯片型号；用 `mt7987a.dtsi` 会声明 4 个 CPU，
+> 启动日志出现 `psci: failed to boot CPU2/CPU3 (-95)`。
 
 ## 以太网
 
@@ -34,7 +39,9 @@ MT7987 以太网控制器有三个 MAC 节点，本机只用了 `mac@1`：
   （默认 `WIFI=mt76` 变体；私有驱动的 `wifi/mtk` 轴位已预留，见 `docs/VARIANTS.md`）
 - 校准数据：DTS 从 SPI NOR 的 `Factory` 分区读 `eeprom_factory_0`（0x0，0x1e00）
 - MAC：芯片 EEPROM 没有有效的 per-band MAC，`/etc/config/wireless` 里显式指定
-- PCIe：`pcie0`，`PERST#` = GPIO 38，**必须**有 5 个时钟（含 `pextp_clk`）
+- PCIe：`pcie0`，`PERST#` = GPIO 38，**必须**有 5 个时钟（含 `pextp_clk`）。
+  现用 DTS 写的是 `reset-gpios`，但本内核的 `pcie-mediatek-gen3` 只读
+  `wifi-reset-gpios` / `wifi-reset-msleep`，所以复位实际未生效——待修项。
 
 ## 蜂窝模组
 
@@ -55,8 +62,7 @@ MT7987 以太网控制器有三个 MAC 节点，本机只用了 `mac@1`：
 | 内置 eSIM | `1` | `1` | `1,0` | 仅授权模组（MT5700M/鲲鹏） |
 
 2026-11-15 按实机丝印复核：**`0` = 外置 SIM1（背面）、`6` = 外置 SIM2（正面）**。
-Mwrt 镜像的界面把正面/背面标反了，`调查资料/切卡机制调查/` 里的对照表沿用了
-Mwrt 的说法；以本表和实机丝印为准。
+Mwrt 镜像的界面把正面/背面标反了；本表按实机丝印，其它对照表以此为准。
 
 `cpe-sel0` 是“外置 SIM1 ↔ 另外一路”的二选一开关，高电平那一路到底落到
 SIM2 还是 eSIM 由模组内部 USIM 通道决定。切换顺序（与厂商/Mwrt/xshark 一致）：

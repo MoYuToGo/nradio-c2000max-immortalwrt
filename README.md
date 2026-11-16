@@ -1,6 +1,6 @@
 # NRadio C2000-MAX · ImmortalWrt 25.12（SD 卡第二系统）
 
-给 **NRadio C2000-MAX（WT9303 / MT7987A）** 做的 ImmortalWrt 板级适配，全部基于
+给 **NRadio C2000-MAX（WT9303 / MT7987B）** 做的 ImmortalWrt 板级适配，全部基于
 **开源驱动**（mt76 / mac80211），构建产物写入 **SD 卡**，不碰路由器 SPI NOR。
 
 一条命令完成构建：
