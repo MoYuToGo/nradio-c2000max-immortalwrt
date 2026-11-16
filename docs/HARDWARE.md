@@ -38,7 +38,9 @@ MT7987 以太网控制器有三个 MAC 节点，本机只用了 `mac@1`：
 - 驱动：开源 mt76 的 `mt7996e`，固件包 `kmod-mt7990-firmware`
   （默认 `WIFI=mt76` 变体；私有驱动的 `wifi/mtk` 轴位已预留，见 `docs/VARIANTS.md`）
 - 校准数据：DTS 从 SPI NOR 的 `Factory` 分区读 `eeprom_factory_0`（0x0，0x1e00）
-- MAC：芯片 EEPROM 没有有效的 per-band MAC，`/etc/config/wireless` 里显式指定
+- MAC：芯片 EEPROM 没有有效的 per-band MAC；首次启动从 SPI `bdinfo` 的
+  `fac_mac` 派生 LAN/2.4G/5G MAC（规则见 `docs/MODIFICATIONS.md` §5.1），
+  镜像不再写死
 - PCIe：`pcie0`，`PERST#` = GPIO 38，**必须**有 5 个时钟（含 `pextp_clk`）。
   现用 DTS 写的是 `reset-gpios`，但本内核的 `pcie-mediatek-gen3` 只读
   `wifi-reset-gpios` / `wifi-reset-msleep`，所以复位实际未生效——待修项。

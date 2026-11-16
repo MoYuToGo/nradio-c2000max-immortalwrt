@@ -1,22 +1,23 @@
-
 config interface 'loopback'
 	option device 'lo'
 	option proto 'static'
 	list ipaddr '127.0.0.1/8'
 
+# LAN MAC, ULA and DUID are per-unit.  They are derived from the SPI NOR
+# bdinfo partition on first boot by /etc/uci-defaults/99-c2000-network.
+# "auto" keeps the stock base-files generators as a fallback; the identity
+# script overwrites both values with the fac_mac-derived ones.
 config globals 'globals'
-	option ula_prefix '<ula_prefix>'
-	option dhcp_default_duid '<duid>'
+	option ula_prefix 'auto'
+	option dhcp_default_duid 'auto'
 
 config interface 'lan'
 	option device 'br-lan'
 	option proto 'static'
 	option ipaddr '192.168.1.1/24'
 	option ip6assign '60'
-	option macaddr '<mac>'
 
 config device 'brlan'
 	option name 'br-lan'
 	option type 'bridge'
 	list ports 'eth0'
-

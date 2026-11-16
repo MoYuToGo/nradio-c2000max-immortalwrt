@@ -1,3 +1,5 @@
+# BSSIDs are per-unit and derived from the SPI bdinfo fac_mac on first
+# boot by /etc/uci-defaults/99-c2000-wireless.  Do not hardcode them here.
 config wifi-device 'radio0'
 	option type 'mac80211'
 	option path 'soc/11280000.pcie/pci0000:00/0000:00:00.0/0000:01:00.0'
@@ -16,7 +18,6 @@ config wifi-iface 'default_radio0'
 	option ssid 'ImmortalWrt-2.4G'
 	option encryption 'none'
 	option disabled '0'
-	option macaddr '<mac>'
 
 config wifi-device 'radio1'
 	option type 'mac80211'
@@ -35,4 +36,3 @@ config wifi-iface 'default_radio1'
 	option ssid 'ImmortalWrt-5G'
 	option encryption 'none'
 	option disabled '0'
-	option macaddr '<mac>'

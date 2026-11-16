@@ -1,6 +1,8 @@
 #!/bin/sh
 # NRadio C2000-MAX: single 2.5G port is eth0, MT5700M NCM is eth1
 # LAN is a bridge so that the MT7990/MT7993 AP interfaces join the same L2.
+. /lib/functions/c2000-identity.sh
+
 uci -q batch <<-EOT
 	delete network.lan
 	set network.lan=interface
@@ -8,7 +10,6 @@ uci -q batch <<-EOT
 	set network.lan.proto='static'
 	set network.lan.ipaddr='192.168.1.1/24'
 	set network.lan.ip6assign='60'
-	set network.lan.macaddr='<mac>'
 	delete network.brlan
 	set network.brlan=device
 	set network.brlan.name='br-lan'
@@ -26,4 +27,8 @@ uci -q batch <<-EOT
 	commit network
 	commit dhcp
 EOT
+
+# The image carries no per-unit MAC/ULA/DUID; read the vendor bdinfo
+# partition (read-only) and write the derived values to UCI.
+c2000_identity_apply_network || c2000_identity_log "failed to apply network identity"
 exit 0

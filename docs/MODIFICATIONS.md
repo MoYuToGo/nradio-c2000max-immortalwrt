@@ -186,8 +186,9 @@ squashfs 参数必须是：
 
 | 文件 | 内容 |
 |---|---|
-| `etc/config/network` | LAN = `br-lan`（ports `eth0`），LAN MAC `<mac>`；不含 WAN（由所选模组管理软件创建） |
-| `etc/uci-defaults/99-c2000-network` | 首次启动重建 LAN/bridge 与 DHCP、IPv6 中继 |
+| `etc/config/network` | LAN = `br-lan`（ports `eth0`）；不含 WAN（由所选模组管理软件创建）。LAN MAC 不在静态配置里写死 |
+| `etc/uci-defaults/99-c2000-network` | 首次启动重建 LAN/bridge 与 DHCP、IPv6 中继，并从 SPI `bdinfo` 派生 LAN MAC、ULA、DUID |
+| `lib/functions/c2000-identity.sh` | 身份派生库：读 `bdinfo` 的 `fac_mac`，生成 LAN/2.4G/5G MAC、ULA `/48`、DUID-UUID；`bdinfo` 不可用时生成并持久化回退 MAC |
 | `etc/config/firewall` | 基线默认值 + `flow_offloading_hw=0`（USB WAN 下无效，见 `docs/HNAT.md`）；整份文件只有这一行与上游不同，升基线时需同步 |
 | `etc/config/dhcp` | LAN DHCP 100–249/12h；LAN 走 IPv6 中继（`ra/dhcpv6/ndp=relay`） |
 
@@ -195,7 +196,48 @@ squashfs 参数必须是：
 
 | 内容 |
 |---|
-| 2.4G（SSID `ImmortalWrt-2.4G`，`EHT40`/ch7/`noscan 1`）、5G（`ImmortalWrt-5G`，`EHT160`/ch36），`country US`，开放；不带 MLO 热点。这是 mac80211/hostapd 格式，私有 Wi-Fi 栈会用自己的 `l1profile.dat` 替代 |
+| 2.4G（SSID `ImmortalWrt-2.4G`，`EHT40`/ch7/`noscan 1`）、5G（`ImmortalWrt-5G`，`EHT160`/ch36），`country US`，开放；不带 MLO 热点。BSSID 首次启动按 `fac_mac` 派生（见 §5.1）。这是 mac80211/hostapd 格式，私有 Wi-Fi 栈会用自己的 `l1profile.dat` 替代 |
+
+### 5.1 设备身份（首次启动）
+
+镜像里不写任何一台机器的 MAC、ULA 或 DUID。首次启动时：
+
+1. `/etc/uci-defaults/99-c2000-network` 调用 `/lib/functions/c2000-identity.sh`：
+   从 `/proc/mtd` 按名字找到 `bdinfo` 分区，校验头部 magic `KSUQK`，读偏移
+   `0x09` 的 6 字节 `fac_mac`；然后写入 `network.lan.macaddr`、
+   `network.globals.ula_prefix`、`network.globals.dhcp_default_duid`。
+   静态配置保留 `auto`，让 base-files 的 `12_network-generate-ula` /
+   `14_network-generate-duid` 先生成随机兜底值；上面这一步再用 `fac_mac`
+   派生值覆盖。
+2. mt76 变体的 `/etc/uci-defaults/99-c2000-wireless` 用同一个 `fac_mac` 写
+   `wireless.default_radio{0,1}.macaddr`（按 `band` 是 `2g`/`5g` 匹配，不依赖段名）。
+
+派生规则与厂商一致：
+
+| 用途 | 规则 |
+|---|---|
+| LAN MAC | `fac_mac` |
+| 2.4G BSSID | `fac_mac` 首字节清 bit2（`byte & ~0x04`） |
+| 5G BSSID | `fac_mac` + 1（逐字节进位） |
+| ULA `/48` | `fd` + `SHA-256(fac_mac)` 前 10 个十六进制字符 |
+| DUID | `0004`（DUID-UUID）+ 以 `SHA-256(fac_mac)` 前 32 hex 构造的 UUID（版本 4） |
+
+`bdinfo` 读不到时（例如在无 SPI NOR 的板子上）生成 `06:...` 的本地管理单播 MAC
+（首字节 bit2 置 1，避免 2.4G 派生后与 LAN 相同），写到 `/etc/c2000-identity`，
+重跑首次启动脚本时复用；不会写 SPI。
+`Factory` 的模板 MAC 和 U-Boot 的 `ethaddr` 都不参与系统身份。
+
+检查：
+
+```sh
+uci get network.lan.macaddr
+uci get network.globals.ula_prefix
+uci get network.globals.dhcp_default_duid
+uci get wireless.default_radio0.macaddr
+uci get wireless.default_radio1.macaddr
+```
+
+> `bdinfo` 含 `fac_key`/IMEI/ICCID 等敏感字段；脚本只读 `fac_mac`，不复制其他键值。
 
 `overlay/modem/simple/`（只在 `MODEM_MANAGER=simple` 时叠加）：
 

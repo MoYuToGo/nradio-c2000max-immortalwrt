@@ -229,6 +229,7 @@ sync
 | 项 | 值 |
 |---|---|
 | LAN | `br-lan` = `eth0` + 两个 AP，`192.168.1.1/24`，DHCP 100–249 |
+| 设备身份 | 首次启动从 SPI `bdinfo` 的 `fac_mac` 派生 LAN/2.4G/5G MAC、ULA `/48`、DUID；镜像不写死 |
 | WAN | `qmodem`/`mt5700`/`5gmodem` 方案由各自的模组管理软件创建并管理（`eth1`，MT5700M-CN NCM）；`simple` 方案是 `eth1` 上的 DHCP + DHCPv6 |
 | 蜂窝管理 | `qmodem`：LuCI「调制解调器 → QModem」；`mt5700`：LuCI「移动网络 → 5G 模组管理」；`5gmodem`：LuCI 的 5G 模组页面；`simple`：`5g-up` 脚本（开机自动拨号） |
 | SIM 切卡 | `qmodem` 的 QModem → SIM Switch；`mt5700` 的「SIM / USIM 卡管理 → SIM 槽位切换」；`5gmodem` 的「5G Modem → 网络」页顶部信息卡右侧三个槽位按钮；`simple` 的「网络 → SIM 卡切换」。四个入口最终都写 `cpe-sel0` + `AT^SCICHG`；当前槽位为缓存/推断值，目标槽无卡只告警 |
