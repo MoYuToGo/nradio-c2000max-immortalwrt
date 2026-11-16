@@ -189,7 +189,7 @@ squashfs 参数必须是：
 | `etc/config/network` | LAN = `br-lan`（ports `eth0`）；不含 WAN（由所选模组管理软件创建）。LAN MAC 不在静态配置里写死 |
 | `etc/uci-defaults/99-c2000-network` | 首次启动重建 LAN/bridge 与 DHCP、IPv6 中继，并从 SPI `bdinfo` 派生 LAN MAC、ULA、DUID |
 | `lib/functions/c2000-identity.sh` | 身份派生库：读 `bdinfo` 的 `fac_mac`，生成 LAN/2.4G/5G MAC、ULA `/48`、DUID-UUID；`bdinfo` 不可用时生成并持久化回退 MAC |
-| `etc/config/firewall` | 基线默认值 + `flow_offloading_hw=0`（USB WAN 下无效，见 `docs/HNAT.md`）；整份文件只有这一行与上游不同，升基线时需同步 |
+| `etc/uci-defaults/98-c2000-firewall` | 首次启动关闭 `flow_offloading_hw`（USB WAN 下无效，见 `docs/HNAT.md`） |
 | `etc/config/dhcp` | LAN DHCP 100–249/12h；LAN 走 IPv6 中继（`ra/dhcpv6/ndp=relay`） |
 
 `overlay/wifi/mt76/etc/config/wireless`（只在 `WIFI=mt76` 时叠加）：
