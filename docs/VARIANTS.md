@@ -101,6 +101,10 @@ image     scripts/make-sd-image.sh 按标签命名并再次校验
 | `MODEM_MANAGER=qmodem PWM_FAN=1` | `qmodem-pwmfan` → `...-qmodem-pwmfan.img` |
 | `MODEM_MANAGER=qmodem WIFI=mtk` | `qmodem-mtk` → `...-qmodem-mtk.img` |
 
+升级包 `...-sysupgrade.tar` 与镜像用同一个标签（`scripts/make-sysupgrade.sh`
+也从 `out/build-info.txt` 读标签，或用 `LABEL=` 覆盖）。**跨变体升级必须
+`sysupgrade -n`**：不同蜂窝栈/驱动栈的 UCI 默认项不兼容，保留配置容易起不来。
+
 `scripts/make-sd-image.sh` 不会凭 `MODEM_MANAGER=` 参数给镜像命名，而是读
 `out/build-info.txt`：
 
@@ -108,6 +112,8 @@ image     scripts/make-sd-image.sh 按标签命名并再次校验
 - 命令行给的 `MODEM_MANAGER=`/`WIFI=` 与记录不符 → 拒绝；
 - 源码树 `.config` 的哈希与记录不符（换过变体或跑过 menuconfig）→ 拒绝；
 - 以上都可以用 `FORCE=1` 越过。
+
+`make sysupgrade` 复用同一套校验逻辑（只读 `out/`，不重新编译）。
 
 ---
 

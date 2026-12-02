@@ -23,11 +23,12 @@
 # is what makes switching stacks in a reused source tree safe.
 #
 # Examples
-#   ./scripts/build.sh                          # qmodem + mt76, firmware + SD image
+#   ./scripts/build.sh                          # qmodem + mt76, firmware + SD image + tar
 #   ./scripts/build.sh --modem=mt5700           # luci-app-mt5700 stack
 #   ./scripts/build.sh --wifi=mtk               # (once a vendor variant exists)
 #   ./scripts/build.sh --prepare-only           # stop after variant verification
 #   ./scripts/build.sh --firmware-only          # stop after sysupgrade.itb
+#   SYSUPGRADE=0 ./scripts/build.sh             # skip the SD sysupgrade tar
 #   ./scripts/build.sh --with-pwmfan            # enable the optional fan
 #   ./scripts/build.sh --list-variants
 #   JOBS=8 ./scripts/build.sh
@@ -770,5 +771,11 @@ fi
 
 # --------------------------------------------------------------------- SD image
 IMG_NAME=${IMG_NAME:-nradio_c2000-max-SD_25.12-$LABEL.img}
+SYSUPGRADE=${SYSUPGRADE:-1}
 SRC="$SRC" OUT="$OUT" MODEM="$MODEM" WIFI="$WIFI" LABEL="$LABEL" IMG_NAME="$IMG_NAME" \
-	"$REPO_DIR/scripts/make-sd-image.sh"
+	SYSUPGRADE="$SYSUPGRADE" "$REPO_DIR/scripts/make-sd-image.sh"
+
+if [ "$SYSUPGRADE" != 0 ]; then
+	log "SD sysupgrade package(s):"
+	ls -l "$OUT"/*sysupgrade.tar 2>/dev/null || log "  (none)"
+fi

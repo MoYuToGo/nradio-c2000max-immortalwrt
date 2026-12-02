@@ -17,7 +17,9 @@
    互斥符号自动生成并双向校验，见 [`VARIANTS.md`](VARIANTS.md)；
    蜂窝栈现有 `qmodem`（默认）、`mt5700`、`5gmodem`、`simple`
    （`overlay/modem/simple/` 里的简易脚本）；
-4. SD 双系统打包方式（p5 kernel FIT + p6 squashfs/f2fs）。
+4. SD 双系统打包方式（p5 kernel FIT + p6 squashfs/f2fs）；
+5. SD 系统内 `sysupgrade`（tar + `emmc_upgrade_tar`，与 NAND 的 FIT 路径按
+   `/proc/cmdline` 分流）和对应的升级包产物。
 
 ---
 
@@ -29,7 +31,7 @@
 |---|---|---|
 | `target/linux/mediatek/image/filogic.mk` | 新增 `Device/nradio_c2000-max`（+18 行 + 2 行注释） | 注册设备、DTS、包列表、sysupgrade 规则 |
 | `target/linux/mediatek/filogic/base-files/etc/board.d/02_network` | 加入 `nradio,c2000-max`（+1 行） | 首次启动生成 lan/wan |
-| `target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh` | 加入 `nradio,c2000-max`（+1 行） | sysupgrade 走 FIT 路径 |
+| `target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh` | 新增 `nradio_sd_boot()` / `nradio_sd_part_size()` / `nradio_sd_member_size()` / `nradio_sd_tar_ok()`，并在 check/do_upgrade/copy_config 三处分流（+约 110 行） | SD 走 tar + `emmc_upgrade_tar`，NAND 保留 FIT；见 §4.1 |
 
 对应 `patches/0001`–`0003`。
 
@@ -166,6 +168,13 @@ p6 内部：
 因此 squashfs 的体积一旦变化，overlay 偏移和大小也必须跟着变，
 `sd/pack-sd-image.py` 每次都会重新计算。
 
+`make-sd-image.sh` 会把 `rootfs.squashfs` **补齐到 `align64k(bytes_used)`**
+（多出的部分全是零，挂载时忽略）。原因：`rootdisk` 用超级块的 `bytes_used`
+算 overlay 起点，而 `emmc_upgrade_tar` 用 tar 成员长度算；mksquashfs 的 4 KiB
+填充一旦跨过 64 KiB 边界，两者会差 64 KiB，升级后表现为“配置丢失”。
+补齐后 `文件大小 == align64k(bytes_used) == rootdisk 偏移 == tar root 成员长度`，
+整盘镜像和升级包共用同一个偏移。
+
 squashfs 参数必须是：
 
 ```
@@ -174,6 +183,33 @@ squashfs 参数必须是：
 
 本内核未开 `CONFIG_SQUASHFS_XATTR` / `CONFIG_XZ_DEC_ARM`，带 xattr 或用
 `-Xbcj arm` 生成的镜像挂不上。
+
+### 4.1 sysupgrade 的分流（SD vs NAND）
+
+SD 和 NAND 两个版本**共用同一个板名** `nradio,c2000-max`，但升级介质不同：
+
+| 运行介质 | 判据 | 包格式 | 写入 |
+|---|---|---|---|
+| SD | `/proc/cmdline` 含 `root=PARTLABEL=rootfs`，且能找到 GPT 的 `kernel`/`rootfs` 分区 | tar | `CI_KERNPART=kernel`、`CI_ROOTPART=rootfs` → `emmc_upgrade_tar` |
+| NAND | 其余情况 | FIT `.itb` | `fit_do_upgrade` |
+
+`platform.sh` 的改动（`patches/0003`）：
+
+- `nradio_sd_boot()`：用上面的判据区分两种启动方式；
+- `nradio_sd_tar_ok()`：检查 `ustar` magic、`sysupgrade-nradio_c2000-max/{CONTROL,kernel,root}`
+  三个成员、kernel ≤ p5、root 64 KiB 对齐且给 overlay 留出 ≥ 8 MiB、kernel 是
+  FIT（`d00dfeed`）、root 是 squashfs（`hsqs`）；
+- `platform_check_image()`：SD 上失败返回 **74**（`forceable=0`，`-F` 也绕不过）；
+- `platform_do_upgrade()`：SD 上校验失败 **`exit 1`**，因为 `do_stage2` 不检查
+  返回值，只 `return 1` 会“白重启”；随后 `emmc_upgrade_tar` + `sync`；
+- `platform_copy_config()`：SD 上用 `emmc_copy_config` 把 `/tmp/sysupgrade.tgz`
+  写到 overlay 起点；
+- 原先 0003 把 `nradio,c2000-max` 加进 `fit_do_upgrade` 名单的那一行**已删除**，
+  避免“显式分支 + 名单”两个事实来源。
+
+升级包由 `scripts/make-sysupgrade.sh` 生成（`make image` / `make sysupgrade`），
+用上游 `$SRC/scripts/sysupgrade-tar.sh` 保证 root 成员的 1 KiB 填充语义，再追加
+`fwtool` metadata 并回读 `cmp` 校验，最后进 `out/SHA256SUMS`。
 
 ---
 
@@ -327,4 +363,7 @@ ModemManager 与 `qmi-utils`/`mbim-utils`/`sms-tool`/`adb`/`usb-modeswitch`
   [`VARIANTS.md`](VARIANTS.md) §7；
 - 没有新增内核补丁（只把主线已有的 kmod 打开；四套蜂窝方案用的也都是主线驱动）；
 - 没有改 U-Boot 环境变量（`boot_from_sd` 是原有设置）；
+- 没有改 fstools/`rootdisk`、没有改 GPT，也没有给 SD DTS 加 `rootdisk` 节点
+  （GPT 分区没有 `of_node`，SPI 侧也没有 `firmware` mtd，那条路走不通）；
+- SD `sysupgrade` 只写 `mmcblk0p5`/`mmcblk0p6`，不写 SPI NOR；
 - 没有动 5G 模组固件，只通过 AT 命令拨号。

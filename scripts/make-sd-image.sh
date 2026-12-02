@@ -14,11 +14,19 @@
 set -eu
 
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-SRC=${SRC:-$REPO_DIR/build/immortalwrt}
+SRC=${SRC:-}
 OUT=${OUT:-$REPO_DIR/out}
 FACTORY=${FACTORY:-}
 FORCE=${FORCE:-0}
+SYSUPGRADE=${SYSUPGRADE:-1}
 BUILD_INFO=${BUILD_INFO:-$OUT/build-info.txt}
+
+# Reuse the tree the last build recorded in build-info.txt: reused trees live
+# outside build/ (SRC=/path ./scripts/build.sh --no-fetch).
+if [ -z "$SRC" ] && [ -f "$BUILD_INFO" ]; then
+	SRC=$(sed -n 's/^src=//p' "$BUILD_INFO" | head -n1)
+fi
+[ -n "$SRC" ] || SRC=$REPO_DIR/build/immortalwrt
 
 # MODEM_MANAGER is the pre-axis name.
 MODEM=${MODEM:-${MODEM_MANAGER:-}}
@@ -142,8 +150,22 @@ $MKSQUASHFS "$TARGET_ROOT" "$OUT/rootfs.squashfs" \
 	-comp xz -b 262144 -no-xattrs -all-root -noappend -no-progress >/dev/null
 log "  $OUT/rootfs.squashfs ($(stat -c %s "$OUT/rootfs.squashfs") bytes)"
 
+# Pad the squashfs to align64k(bytes_used).  libfstools' rootdisk starts the
+# overlay there, while emmc_upgrade_tar starts it at the tar member length;
+# mksquashfs' 4 KiB padding can cross a 64 KiB boundary and make the two
+# disagree (upgrade succeeds but the config disappears).  Keeping the file at
+# align64k(bytes_used) makes the card image, the sysupgrade tar and rootdisk
+# all use the same offset.  The extra bytes are zero and ignored when mounting.
+BYTES_USED=$(python3 -c \
+	'import struct,sys; print(struct.unpack("<Q", open(sys.argv[1],"rb").read(48)[40:48])[0])' \
+	"$OUT/rootfs.squashfs") || die "cannot read the squashfs superblock"
+[ "$BYTES_USED" -gt 0 ] || die "squashfs bytes_used is 0"
+PAD=$(( (BYTES_USED + 65535) / 65536 * 65536 ))
+truncate -s "$PAD" "$OUT/rootfs.squashfs"
+log "  padded to $PAD bytes (align64k of bytes_used=$BYTES_USED)"
+
 # ------------------------------------------------------- 4. f2fs overlay in p6
-SQ=$(stat -c %s "$OUT/rootfs.squashfs")
+SQ=$PAD
 OFF=$(( (SQ + 65535) / 65536 * 65536 ))
 P6_SIZE=$(( 409600 * 512 ))
 OVL_SIZE=$(( P6_SIZE - OFF ))
@@ -173,5 +195,16 @@ python3 "$REPO_DIR/sd/pack-sd-image.py" \
 	--bootonly "$OUT/$(basename "$IMG_NAME" .img)-bootonly.img" \
 	$FACTORY_ARG
 
-(cd "$OUT" && sha256sum "$IMG_NAME" "$(basename "$IMG_NAME" .img)-bootonly.img" sd-kernel.itb > SHA256SUMS)
+# ------------------------------------------------------- 6. sysupgrade tar
+# The SD system upgrades itself with a tar (emmc_upgrade_tar); the NAND
+# sysupgrade.itb must never be used on the card.  SYSUPGRADE=0 skips it and
+# `make sysupgrade` can build it later from the same artifacts.
+if [ "$SYSUPGRADE" != 0 ]; then
+	SRC="$SRC" OUT="$OUT" LABEL="$LABEL" IMG_NAME="$IMG_NAME" \
+		"$REPO_DIR/scripts/make-sysupgrade.sh"
+else
+	(cd "$OUT" && sha256sum "$IMG_NAME" "$(basename "$IMG_NAME" .img)-bootonly.img" sd-kernel.itb > SHA256SUMS)
+	log "SYSUPGRADE=0: skipped the sysupgrade package"
+fi
+
 log "done: $OUT/$IMG_NAME"

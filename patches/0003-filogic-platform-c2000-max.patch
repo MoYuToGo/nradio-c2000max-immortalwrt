@@ -1,10 +1,156 @@
+diff --git a/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh b/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
+index c21c3d6..b6ef304 100644
 --- a/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
 +++ b/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
-@@ -152,6 +152,7 @@
- 	netis,nx32u|\
- 	nokia,ea0326gmp|\
- 	openwrt,one|\
-+	nradio,c2000-max|\
- 	netcore,n60|\
- 	netcore,n60-pro|\
- 	qihoo,360t7|\
+@@ -106,10 +106,121 @@ xiaomi_initial_setup()
+ 	esac
+ }
+ 
++# The SD and NAND images share the board name nradio,c2000-max.  The SD image
++# boots with root=PARTLABEL=rootfs from mmcblk0p6 and needs the tar/eMMC upgrade
++# path; the NAND image keeps a FIT + rootdisk=firmware and the FIT path.
++# /proc/cmdline is what tells the two apart.
++nradio_sd_boot() {
++	grep -q 'root=PARTLABEL=rootfs' /proc/cmdline 2>/dev/null || return 1
++	[ -n "$(find_mmc_part kernel)" ] || return 1
++	[ -n "$(find_mmc_part rootfs)" ] || return 1
++	return 0
++}
++
++nradio_sd_part_size() {
++	local dev
++
++	dev=$(find_mmc_part "$1") || return 1
++	[ -n "$dev" ] || return 1
++	[ -r "/sys/class/block/${dev##*/}/size" ] || return 1
++	echo $(( $(cat "/sys/class/block/${dev##*/}/size") * 512 ))
++}
++
++nradio_sd_member_size() {
++	local size
++
++	size=$(tar tvf "$1" 2>/dev/null | awk -v n="$2" '$NF == n { print $3; exit }')
++	[ -n "$size" ] || return 1
++	echo "$size"
++}
++
++# Shared by platform_check_image() and platform_do_upgrade(): the tar members are
++# validated twice because sysupgrade -F can skip the check and do_stage2 does not
++# look at platform_do_upgrade's return value.
++nradio_sd_tar_ok() {
++	local file="$1" dir="sysupgrade-nradio_c2000-max" members member
++	local ksize rsize magic p5 p6
++
++	[ -f "$file" ] || return 1
++	[ "$(dd if="$file" bs=1 skip=257 count=5 2>/dev/null)" = "ustar" ] || {
++		echo "not a sysupgrade tar" >&2
++		return 1
++	}
++	members=$(tar tf "$file" 2>/dev/null) || {
++		echo "cannot read sysupgrade tar" >&2
++		return 1
++	}
++	for member in CONTROL kernel root; do
++		printf '%s\n' "$members" | grep -qx "$dir/$member" || {
++			echo "missing $dir/$member" >&2
++			return 1
++		}
++	done
++
++	ksize=$(nradio_sd_member_size "$file" "$dir/kernel") || {
++		echo "cannot read $dir/kernel" >&2
++		return 1
++	}
++	rsize=$(nradio_sd_member_size "$file" "$dir/root") || {
++		echo "cannot read $dir/root" >&2
++		return 1
++	}
++
++	magic=$(tar xOf "$file" "$dir/kernel" 2>/dev/null | dd bs=1 count=4 2>/dev/null | \
++		hexdump -v -n4 -e '1/1 "%02x"')
++	[ "$magic" = "d00dfeed" ] || {
++		echo "$dir/kernel is not a FIT image ($magic)" >&2
++		return 1
++	}
++	magic=$(tar xOf "$file" "$dir/root" 2>/dev/null | dd bs=1 count=4 2>/dev/null | \
++		hexdump -v -n4 -e '1/1 "%02x"')
++	[ "$magic" = "68737173" ] || {
++		echo "$dir/root is not a squashfs image ($magic)" >&2
++		return 1
++	}
++
++	p5=$(nradio_sd_part_size kernel)
++	p6=$(nradio_sd_part_size rootfs)
++	[ -n "$p5" ] && [ -n "$p6" ] || {
++		echo "cannot identify the SD kernel/rootfs partitions" >&2
++		return 1
++	}
++	[ "$ksize" -le "$p5" ] || {
++		echo "kernel ($ksize bytes) does not fit in p5 ($p5 bytes)" >&2
++		return 1
++	}
++	# make-sd-image.sh pads the rootfs to align64k(bytes_used), so the tar member
++	# length is exactly where libfstools expects the overlay to start.  Keeping it
++	# 64 KiB aligned keeps emmc_upgrade_tar and rootdisk in sync.
++	[ $((rsize % 65536)) -eq 0 ] || {
++		echo "rootfs ($rsize bytes) is not 64 KiB aligned" >&2
++		return 1
++	}
++	[ "$rsize" -le $((p6 - 8 * 1024 * 1024)) ] || {
++		echo "rootfs ($rsize bytes) leaves no room for the overlay in p6 ($p6 bytes)" >&2
++		return 1
++	}
++	return 0
++}
++
+ platform_do_upgrade() {
+ 	local board=$(board_name)
+ 
+ 	case "$board" in
++	nradio,c2000-max)
++		if nradio_sd_boot; then
++			nradio_sd_tar_ok "$1" || {
++				echo "SD sysupgrade requires a valid sysupgrade tar." >&2
++				exit 1
++			}
++			CI_KERNPART="kernel"
++			CI_ROOTPART="rootfs"
++			emmc_upgrade_tar "$1"
++			sync
++		else
++			fit_do_upgrade "$1"
++		fi
++		;;
+ 	abt,asr3000|\
+ 	acer,predator-w6x-ubootmod|\
+ 	asus,zenwifi-bt8-ubootmod|\
+@@ -358,6 +469,16 @@ platform_check_image() {
+ 	[ "$#" -gt 1 ] && return 1
+ 
+ 	case "$board" in
++	nradio,c2000-max)
++		if nradio_sd_boot; then
++			# 74 marks the image broken (forceable=0): a FIT or a malformed
++			# tar must never reach p5, not even with sysupgrade -F.
++			nradio_sd_tar_ok "$1" || return 74
++			return 0
++		fi
++		fit_check_image "$1"
++		return $?
++		;;
+ 	abt,asr3000|\
+ 	acer,predator-w6x-ubootmod|\
+ 	asus,zenwifi-bt8-ubootmod|\
+@@ -444,6 +565,12 @@ platform_check_image() {
+ 
+ platform_copy_config() {
+ 	case "$(board_name)" in
++	nradio,c2000-max)
++		if nradio_sd_boot; then
++			emmc_copy_config
++			sync
++		fi
++		;;
+ 	acer,predator-w6|\
+ 	acer,predator-w6d|\
+ 	acer,vero-w6m|\

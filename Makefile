@@ -1,9 +1,10 @@
 # NRadio C2000-MAX · ImmortalWrt 25.12
 #
 #HELP-BEGIN
-#   make                                  firmware + SD image (qmodem + mt76)
+#   make                                  firmware + SD image + sysupgrade tar (qmodem + mt76)
 #   make firmware                         firmware only
-#   make image                            re-pack the SD image of the last build
+#   make image                            re-pack the SD image + tar of the last build
+#   make sysupgrade                       build only the SD sysupgrade tar from out/
 #   make prepare                          resolve + verify the variant, stop before compiling
 #   make variants                         list the variants available on each axis
 #   make flash DEV=/dev/sdX               flash the newest image (IMG=path to override)
@@ -24,6 +25,8 @@ JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 MODEM_MANAGER ?= qmodem
 WIFI ?= mt76
 PWM_FAN ?= 0
+# 1 = also produce out/*-sysupgrade.tar (see scripts/make-sysupgrade.sh)
+SYSUPGRADE ?= 1
 
 # MODEM is only the internal axis name (build.sh --modem). Accepting it on the
 # command line used to be ambiguous with MODEM_MANAGER and could silently build
@@ -40,12 +43,12 @@ BUILD_ARGS := --modem=$(MODEM_MANAGER) --wifi=$(WIFI) $(if $(filter 1,$(PWM_FAN)
 IMAGE_ENV := $(if $(filter command line environment,$(origin MODEM_MANAGER)),MODEM_MANAGER=$(MODEM_MANAGER))
 IMAGE_ENV += $(if $(filter command line environment,$(origin WIFI)),WIFI=$(WIFI))
 
-.PHONY: all build firmware prepare image variants flash reset-src clean help
+.PHONY: all build firmware prepare image sysupgrade variants flash reset-src clean help
 
 all: build
 
 build:
-	JOBS=$(JOBS) ./scripts/build.sh $(BUILD_ARGS)
+	JOBS=$(JOBS) SYSUPGRADE=$(SYSUPGRADE) ./scripts/build.sh $(BUILD_ARGS)
 
 firmware:
 	JOBS=$(JOBS) ./scripts/build.sh --firmware-only $(BUILD_ARGS)
@@ -57,7 +60,11 @@ variants:
 	./scripts/build.sh --list-variants
 
 image:
-	$(IMAGE_ENV) ./scripts/make-sd-image.sh
+	$(IMAGE_ENV) SYSUPGRADE=$(SYSUPGRADE) ./scripts/make-sd-image.sh
+
+# Re-pack only the tar from the last build's out/sd-kernel.itb + rootfs.squashfs
+sysupgrade:
+	$(IMAGE_ENV) ./scripts/make-sysupgrade.sh
 
 reset-src:
 	./scripts/reset-src.sh

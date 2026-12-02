@@ -59,6 +59,36 @@ SD DTB 必须带 `clk_ignore_unused`，且 PCIe 节点必须是 5 个时钟。
 squashfs 必须用 `-comp xz -b 262144 -no-xattrs -all-root` 生成。
 本内核没开 `CONFIG_SQUASHFS_XATTR` 和 `CONFIG_XZ_DEC_ARM`。
 
+## sysupgrade
+
+**升级后重启，但版本没变**
+卡里还是旧镜像：旧版 `platform.sh` 只把板名加进 FIT 名单，SD 上的 FIT 写入
+失败，而 `do_stage2` 不检查返回值，仍然照常重启。先用读卡器整盘写一次带本
+适配的镜像；之后 `sysupgrade -T` 返回 0 再真正升级。
+
+**`Image check failed` / `Invalid image type`**
+- 用错了包：SD 只接受 `...-sysupgrade.tar`；NAND 的
+  `...-squashfs-sysupgrade.itb` 会被 `platform_check_image` 判 74
+  （`forceable=0`，`sysupgrade -F` 也不放行）；
+- tar 缺 `CONTROL`/`kernel`/`root` 成员，或 root 不是 64 KiB 对齐
+  （旧脚本/手工打的包），同样 74。
+
+**升级后配置丢失 / overlay 没接上**
+rootfs 没按 `align64k(bytes_used)` 补齐，或者用了旧脚本打的包。重新
+`make image`（会用同一份 rootfs 重新打整盘镜像和 tar）。升级后
+`losetup -a` 里的 overlay 偏移应等于 `align64k(新 squashfs bytes_used)`。
+`sysupgrade -n` 本来就会重置配置、格式化 overlay，这是预期行为。
+
+**跨变体升级后网络/模组异常**
+不同蜂窝栈的 UCI 默认项不兼容，升级时加 `-n` 重置配置。
+
+**升级中断后进不去 SD 系统**
+写 p6 之前会先清 p5，U-Boot 因此回退 SPI 启动。拔卡，用读卡器重写整盘镜像；
+不要通过写 SPI/mtd 去“救”SD 系统。已安装的软件包不会保留（升级前
+`sysupgrade -b` 备份配置、`opkg list-installed` 留档）。
+
+---
+
 ## Wi-Fi
 
 **5G 没有信号 / 只有 20 MHz**

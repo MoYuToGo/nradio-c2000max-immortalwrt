@@ -46,7 +46,7 @@ sudo pacman -S base-devel git python rsync unzip gawk wget ncurses openssl \
 ### 一键构建
 
 ```sh
-make                              # qmodem + mt76（默认）+ 固件 + SD 镜像
+make                              # qmodem + mt76（默认）+ 固件 + SD 镜像 + 升级包
 make variants                     # 列出三个轴上可用的变体
 make MODEM_MANAGER=mt5700         # 换蜂窝栈：luci-app-mt5700
 make MODEM_MANAGER=5gmodem        # 换蜂窝栈：luci-app-5gmodem
@@ -55,6 +55,9 @@ make PWM_FAN=1                    # 启用可选 PWM 风扇后再构建
 make MODEM_MANAGER=simple PWM_FAN=1   # 变量可以自由组合
 make -j8                          # 限制并行度
 make firmware                     # 只编固件（不打包 SD 镜像）
+make image                        # 用上次构建重新打整盘镜像 + 升级包
+make sysupgrade                   # 只用 out/ 重新打 SD 升级包（不重编）
+make image SYSUPGRADE=0           # 只打整盘镜像，跳过升级包
 make prepare MODEM_MANAGER=mt5700 # 只解析/校验变体，不编译（换方案时先跑它）
 JOBS=8 ./scripts/build.sh
 ./scripts/build.sh --modem=mt5700 --wifi=mt76 --with-pwmfan
@@ -133,7 +136,9 @@ self-contained musl（`libc.a`/crt）完成最终静态链接；依赖里的 C/�
 7. 需要时准备变体声明的工具链（mt5700 的 `toolchain` 指令）；
 8. `make -j$JOBS` 编译；
 9. 重新写 stamp（`stage=build`），调用 `scripts/make-sd-image.sh` 生成
-   `out/nradio_c2000-max-SD_25.12-<标签>.img`。
+   `out/nradio_c2000-max-SD_25.12-<标签>.img`；
+10. 打包 SD 升级包 `out/nradio_c2000-max-SD_25.12-<标签>-sysupgrade.tar`
+    （见 §4；`SYSUPGRADE=0` 跳过）。
 
 首次构建需要联网下载源码与工具链，时间取决于机器（8 核约 40–90 分钟），
 空间约 25 GB。
@@ -163,6 +168,9 @@ make image
 变过，`make image` 会拒绝打包并说明原因——那说明 `build_dir/` 里的 rootfs
 属于另一套变体。确认无误时可以 `FORCE=1` 强行打包。
 
+`make image` 同时产出整盘镜像和 `...-sysupgrade.tar`；只想要升级包时用
+`make sysupgrade`，只想要整盘镜像时用 `make image SYSUPGRADE=0`。
+
 ---
 
 ## 2. 产物
@@ -172,6 +180,7 @@ make image
 | `out/nradio_c2000-max-SD_25.12-qmodem.img` | 默认变体**完整 SD 镜像**（约 254 MB），`dd` 到整张卡 |
 | `out/nradio_c2000-max-SD_25.12-<标签>.img` | 其它变体镜像，标签由三个轴拼成 |
 | `out/nradio_c2000-max-SD_25.12-<标签>-bootonly.img` | 截断到 rootfs 起始的版本，配合已分区卡 |
+| `out/nradio_c2000-max-SD_25.12-<标签>-sysupgrade.tar` | **SD 系统内升级包**（`sysupgrade` 用），首刷不能 `dd` 它 |
 | `out/build-info.txt` | 上一次构建的变体、REF、`.config` 哈希（`make image` 用它命名并校验） |
 | `out/sd-kernel.itb` | p5 用的 kernel + DTB（FIT），可单独替换 |
 | `out/rootfs.squashfs` | p6 的只读根文件系统 |
@@ -224,7 +233,60 @@ sync
 
 ---
 
-## 4. 默认配置
+## 4. SD 系统内升级（sysupgrade）
+
+卡上跑的系统可以在运行时升级 p5（kernel FIT）和 p6（squashfs + f2fs overlay），
+默认保留配置。**前提是卡里已经是带本适配的镜像**（2026-12 之后的构建）；更早的
+镜像里 `platform.sh` 还是“检查通过、实际不升级、然后重启”的旧逻辑，必须先整盘
+重写一次卡，之后才能用 `sysupgrade`。
+
+### 升级包
+
+```sh
+make                # 整盘镜像 + 升级包一起产出
+make sysupgrade     # 只用上次构建的 out/ 重新打升级包
+```
+
+产物 `out/nradio_c2000-max-SD_25.12-<标签>-sysupgrade.tar` 是 POSIX tar：
+
+```text
+sysupgrade-nradio_c2000-max/
+├── CONTROL       BOARD=nradio_c2000-max
+├── kernel        out/sd-kernel.itb（kernel + SD DTB 的 FIT）
+└── root          out/rootfs.squashfs（已按 64 KiB 对齐）
+<fwtool metadata：supported_devices=nradio,c2000-max>
+```
+
+`root` 会被 `truncate` 到 `align64k(squashfs bytes_used)`：fstools 的 `rootdisk`
+按超级块算 overlay 起点，`emmc_upgrade_tar` 按 tar 成员长度算，两者必须一致，
+否则会出现“升级成功但配置没了”。
+
+### 在路由器上
+
+```sh
+scp out/nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar root@192.168.1.1:/tmp/
+ssh root@192.168.1.1
+
+sysupgrade -T /tmp/nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar   # 只检查，不写
+echo $?          # 0 = 可以升级；非 0 不要继续
+
+sysupgrade /tmp/nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar      # 保留配置
+sysupgrade -n /tmp/nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar   # 重置配置
+```
+
+- **不要**用 NAND 的 `...-squashfs-sysupgrade.itb`：它的设备树和分区布局是 SPI
+  闪存的。SD 只接受上面的 tar；FIT、坏 tar、缺成员的 tar 会被判成 74
+  （`forceable=0`，`sysupgrade -F` 也绕不过）。
+- 升级只写 `/dev/mmcblk0p5`（kernel）和 `/dev/mmcblk0p6`（rootfs），不写 SPI、
+  不动 GPT。写 p6 前会先清 p5 的 8 个扇区，中断时 U-Boot 会回退 SPI 启动。
+- 只保留**配置**：`-c`/`-o` 不会保留已装软件包，升级后需要重装
+  （先 `sysupgrade -b` 备份，或 `opkg list-installed` 留档）。
+- 跨变体（例如 `qmodem → mt5700`）必须用 `-n`，否则旧配置和新栈不匹配。
+- 失败/中断：从 SPI 启动，用读卡器重写整盘镜像；旧卡保留即可回退。
+
+---
+
+## 5. 默认配置
 
 | 项 | 值 |
 |---|---|
@@ -252,7 +314,7 @@ IPv6 承载接口并接管 relay master；`simple` 方案由 `wan6`（dhcpv6）+
 
 ---
 
-## 5. 目录结构
+## 6. 目录结构
 
 ```
 configs/config                 完整 .config（与基线提交对应；与变体无关）
@@ -274,7 +336,8 @@ sd/pack-sd-image.py            镜像打包脚本
 scripts/build.sh               构建流水线（轴解析 / 补丁回滚 / 校验 / 编译）
 scripts/reset-src.sh           把源码树恢复到 REF（离线，用 .c2000-pristine）
 scripts/mt5700-toolchain.sh    mt5700 Rust 后端的交叉工具链（rust-lld + target）
-scripts/make-sd-image.sh       固件 -> SD 镜像（读 build-info 命名与校验）
+scripts/make-sd-image.sh       固件 -> SD 镜像 + sysupgrade tar（读 build-info 命名与校验）
+scripts/make-sysupgrade.sh     固件产物 -> SD sysupgrade tar（pad / metadata / 校验）
 scripts/flash-sd.sh            写卡（带安全检查）
 docs/                          变体机制、修改清单、硬件说明、HNAT、排错
 ```
@@ -284,7 +347,7 @@ docs/                          变体机制、修改清单、硬件说明、HNAT
 
 ---
 
-## 6. 工作原理（要点）
+## 7. 工作原理（要点）
 
 ### SD 分区
 
@@ -314,7 +377,7 @@ FIT 里只需要 kernel + DTB（约 14 MB，p5 有 32 MiB）。
 
 ---
 
-## 7. 已知限制
+## 8. 已知限制
 
 - 只支持到 Wi-Fi 5 的老设备可能拒绝 EHT 信标（`ASSOCIATION_REJECTION`）。
   需要兼容时把 2.4G 改成 `HE20`：`uci set wireless.radio0.htmode='HE20'`。
@@ -332,10 +395,12 @@ FIT 里只需要 kernel + DTB（约 14 MB，p5 有 32 MiB）。
 - `5gmodem` 依赖 ModemManager、glib、libqmi/libmbim、adb 等，构建时间和镜像体积
   都是四套方案里最大的；只有 8 MB flash 的设备才需要考虑它的 `-lite` 变体，
   C2000-MAX 不需要。
+- `sysupgrade` 只保留配置，不保留 overlay 里已安装的软件包；跨变体升级要 `-n`。
+  升级包首次生效必须先整盘写一次卡（旧镜像没有 SD 分支），详见 §4。
 
 ---
 
-## 8. 许可
+## 9. 许可
 
 补丁与适配文件遵循 GPL-2.0（与 OpenWrt 一致），脚本部分同样以 GPL-2.0 发布。
 详见 [`LICENSE`](LICENSE)。
