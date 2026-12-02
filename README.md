@@ -99,6 +99,9 @@ MODEM_FEED="src-link 5gmodem /path/to/luci-app-5gmodem" ./scripts/build.sh --mod
 MT5700_SRC=/path/to/luci-app-mt5700 ./scripts/build.sh --modem=mt5700
 ```
 
+GitHub Actions 会用同一组变量并行构建四个 modem 变体（`WIFI=mt76`、无风扇），
+每个变体产出完整镜像、bootonly 和 sysupgrade 三个包，见 [`docs/CI.md`](docs/CI.md)。
+
 `QMODEM_FEED` / `FIVEGMODEM_FEED` 仍然认（分别等价于对应的 `MODEM_FEED`）。
 `make MODEM_MANAGER=simple` 完全不需要这些源：不装任何模组管理前端，只用
 `overlay/modem/simple/` 里的简易拨号脚本（也就是以前的默认行为）。
@@ -195,6 +198,17 @@ make image
 所以它会读 `out/build-info.txt` 校验变体和 `.config`，而不是盲目接受一个
 `MODEM_MANAGER=` 参数。镜像内部还有 `/etc/c2000-variant`，登录后 `cat` 一下就知道
 这台机器刷的是哪套变体。
+
+### GitHub Actions 自动构建与发布
+
+仓库带一条 `.github/workflows/build-release.yml`：推送 `v*` 标签（或在 Actions
+页手动运行）会在 GitHub 上并行构建 **qmodem / mt5700 / 5gmodem / simple**
+四个 modem 变体，每个变体产出完整镜像、`-bootonly.img` 和
+`-sysupgrade.tar` 三个包，全部挂到同一条 release，并生成合并的
+`SHA256SUMS`。
+
+第一版固定 `WIFI=mt76`、`PWM_FAN=0`；release 的创建、权限、资源和排错说明见
+[`docs/CI.md`](docs/CI.md)。
 
 ---
 
@@ -317,6 +331,7 @@ IPv6 承载接口并接管 relay master；`simple` 方案由 `wan6`（dhcpv6）+
 ## 6. 目录结构
 
 ```
+.github/workflows/build-release.yml  GitHub Actions：4 个 modem 变体构建 + release
 configs/config                 完整 .config（与基线提交对应；与变体无关）
 configs/diffconfig             相对默认配置的差异（参考）
 configs/feeds.conf             固定 feed（packages / luci）
@@ -340,6 +355,7 @@ scripts/make-sd-image.sh       固件 -> SD 镜像 + sysupgrade tar（读 build-
 scripts/make-sysupgrade.sh     固件产物 -> SD sysupgrade tar（pad / metadata / 校验）
 scripts/flash-sd.sh            写卡（带安全检查）
 docs/                          变体机制、修改清单、硬件说明、HNAT、排错
+docs/CI.md                     GitHub Actions 构建/发布说明（矩阵、权限、排错）
 ```
 
 三个轴的完整说明、以及**接入私有 Wi-Fi 驱动需要加哪些文件**，见

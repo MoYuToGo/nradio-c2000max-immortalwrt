@@ -1,0 +1,379 @@
+# Build the NRadio C2000-MAX SD images on GitHub Actions and attach them to a
+# GitHub release.
+#
+# First version: the four modem stacks only, with WIFI=mt76 and PWM_FAN=0.
+# Each variant produces exactly three packages:
+#
+#   nradio_c2000-max-SD_25.12-<label>.img              full card image
+#   nradio_c2000-max-SD_25.12-<label>-bootonly.img     truncated at the rootfs
+#   nradio_c2000-max-SD_25.12-<label>-sysupgrade.tar   in-system upgrade
+#
+# The build jobs upload their assets straight to a draft release instead of
+# using actions/upload-artifact: four image sets are ~1.3 GB, which would not
+# fit the 500 MB artifact quota of a private repository on the free plan.  A
+# final job writes SHA256SUMS and publishes the draft (unless a manual run
+# asked to keep it as a draft).
+#
+# Trigger:
+#   * push a tag matching v*  -> build, then publish that tag
+#   * workflow_dispatch      -> build; publish by default, or keep a draft
+name: Build SD images and release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (empty: v25.12-<UTC date>-r<run number>)'
+        required: false
+        default: ''
+        type: string
+      publish:
+        description: 'Publish the release after all four builds succeed'
+        required: false
+        default: true
+        type: boolean
+
+# The build jobs only need to write release assets; everything else is read.
+permissions:
+  contents: read
+
+# One release at a time.  Parallel runs would upload to the same draft and
+# race on the combined SHA256SUMS, so queue them instead of cancelling.
+concurrency:
+  group: c2000-release
+  cancel-in-progress: false
+
+env:
+  # Same baseline as scripts/build.sh; recorded in the release notes.
+  UPSTREAM_REF: 3682a14dd5ec6382af65d7e72b5b415b5f3173a8
+  # GitHub's standard runner has 4 vCPUs.  Set the C2000_BUILD_JOBS repository
+  # variable when using a larger runner.
+  BUILD_JOBS: ${{ vars.C2000_BUILD_JOBS || '4' }}
+  WIFI_STACK: mt76
+  PWM_FAN: '0'
+
+jobs:
+  # ------------------------------------------------------------------ prepare
+  # Resolve the tag, verify it does not point at another commit, and create the
+  # draft release the build jobs upload to.
+  prepare:
+    name: Prepare draft release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve tag and create the draft release
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = push ]; then
+            tag=$REF_NAME
+            publish=true
+          else
+            tag=${INPUT_TAG:-}
+            publish=${INPUT_PUBLISH:-true}
+            if [ -z "$tag" ]; then
+              tag="v25.12-$(date -u +%Y%m%d)-r$RUN_NUMBER"
+            fi
+          fi
+
+          # The tag becomes a URL path segment and a shell argument; keep it to
+          # the characters GitHub accepts for refs and refuse a leading dash.
+          case "$tag" in
+            ''|*[!A-Za-z0-9._+/-]*|-*)
+              echo "::error::invalid release tag: '$tag'"
+              exit 1
+              ;;
+          esac
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+          # Never label fresh images with an old tag: a release tag must point
+          # at the commit this run builds.  A tag pushed by hand always does.
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            tagged=$(git rev-list -n1 "$tag")
+            if [ "$tagged" != "$SHA" ]; then
+              echo "::error::tag $tag points at $tagged, but this run builds $SHA"
+              echo "Delete the tag (and its release) or use a new tag."
+              exit 1
+            fi
+          fi
+
+          # The release notes state the upstream baseline; fail instead of
+          # publishing notes that disagree with the build script's REF.
+          script_ref=$(sed -n 's/^REF=${REF:-\([^}]*\)}$/\1/p' scripts/build.sh | head -n1)
+          if [ -n "$script_ref" ] && [ "$script_ref" != "$UPSTREAM_REF" ]; then
+            echo "::error::UPSTREAM_REF=$UPSTREAM_REF but scripts/build.sh pins $script_ref"
+            exit 1
+          fi
+
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            printf '# NRadio C2000-MAX · SD 镜像 `%s`\n\n' "$tag"
+            printf -- '- 仓库提交：`%s`\n' "$SHA"
+            printf -- '- 上游基线：ImmortalWrt `openwrt-25.12` @ `%s`（Linux 6.12）\n' "$UPSTREAM_REF"
+            printf -- '- 构建时间：`%s`\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            printf -- '- 变体：`modem=qmodem|mt5700|5gmodem|simple`，`wifi=%s`，PWM 风扇关闭\n\n' "$WIFI_STACK"
+            cat <<'EOF'
+          ## 资产
+
+          四个蜂窝管理栈，每套 3 个包，共 12 个固件文件：
+
+          | 变体 | 管理栈 | 完整 SD 镜像 |
+          |---|---|---|
+          | `qmodem`（默认） | QModem | `nradio_c2000-max-SD_25.12-qmodem.img` |
+          | `mt5700` | luci-app-mt5700（Rust 后端） | `nradio_c2000-max-SD_25.12-mt5700.img` |
+          | `5gmodem` | luci-app-5gmodem（ModemManager） | `nradio_c2000-max-SD_25.12-5gmodem.img` |
+          | `simple` | 旧的 5g-up 脚本 | `nradio_c2000-max-SD_25.12-simple.img` |
+
+          每个变体同时提供：
+
+          - `...-bootonly.img`：截断到 squashfs 末尾、保留卡上已有 overlay，配合已分区的卡使用；
+          - `...-sysupgrade.tar`：SD 系统内升级包，不能用于首刷。
+
+          `SHA256SUMS` 在所有构建完成后生成，覆盖全部 12 个固件资产。
+
+          ## 刷写与升级
+
+          ```sh
+          sha256sum -c SHA256SUMS
+
+          # 首次写卡（只写 SD 卡，不要写 SPI NOR）
+          sudo dd if=nradio_c2000-max-SD_25.12-qmodem.img of=/dev/sdX bs=4M conv=fsync status=progress
+          sync
+
+          # 卡内升级；跨蜂窝栈必须 -n
+          sysupgrade -n nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar
+          ```
+
+          `v25.12` 基线：ImmortalWrt `openwrt-25.12`，Linux 6.12，开源 mt76 Wi-Fi。
+          镜像内 `/etc/c2000-variant` 记录实际变体；跨变体升级保留配置可能起不来。
+          EOF
+          } > "$notes"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; reusing it and replacing its assets."
+          else
+            create=(--draft --title "$tag · NRadio C2000-MAX SD images" --notes-file "$notes")
+            if [ "$EVENT_NAME" = push ]; then
+              # The pushed tag must already exist; never let gh create/move it.
+              create+=(--verify-tag)
+            else
+              create+=(--target "$SHA")
+            fi
+            gh release create "$tag" "${create[@]}"
+          fi
+
+  # -------------------------------------------------------------------- build
+  # One job per modem stack.  Builds are independent, so a failure in one stack
+  # does not cancel the others (fail-fast: false); the release job still waits
+  # for all of them before publishing.
+  build:
+    name: Build ${{ matrix.modem }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        modem:
+          - qmodem
+          - mt5700
+          - 5gmodem
+          - simple
+    env:
+      MODEM: ${{ matrix.modem }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The runner image has ~20 GB free; an ImmortalWrt build needs ~25 GB.
+      # Drop the preinstalled toolchains we do not use before starting.
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift
+          sudo apt-get clean
+          docker image prune -af || true
+          df -h /
+          avail_kib=$(df --output=avail -k / | tail -n1 | tr -d ' ')
+          need_kib=$((28 * 1024 * 1024))
+          if [ "$avail_kib" -lt "$need_kib" ]; then
+            echo "::error::only $((avail_kib / 1048576)) GiB free after cleanup; need at least 28 GiB"
+            exit 1
+          fi
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential gcc g++ make git \
+            python3 python3-setuptools \
+            perl rsync unzip zip gawk wget curl file tar patch \
+            bc bison flex gettext gperf libtool-bin autoconf automake pkg-config \
+            cmake swig subversion time cpio bsdextrautils xxd \
+            libncurses-dev libssl-dev zlib1g-dev libelf-dev \
+            f2fs-tools squashfs-tools device-tree-compiler u-boot-tools
+          sudo apt-get clean
+          df -h /
+
+      # Only luci-app-mt5700 has a Rust backend.  The build script adds the musl
+      # target itself, but doing it here fails early and keeps the build log
+      # readable.
+      - name: Install Rust target for mt5700
+        if: matrix.modem == 'mt5700'
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            wget -qO- https://sh.rustup.rs | sh -s -- -y --profile minimal
+            # shellcheck disable=SC1091
+            . "$HOME/.cargo/env"
+          fi
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if ! rustup target list --installed | grep -qx aarch64-unknown-linux-musl; then
+            rustup target add aarch64-unknown-linux-musl || \
+              RUSTUP_DIST_SERVER=https://rsproxy.cn \
+              RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup \
+                rustup target add aarch64-unknown-linux-musl
+          fi
+          rustc --version
+          cargo --version
+
+      # scripts/build.sh performs the variant resolution, patch bookkeeping,
+      # feed setup, compilation and SD packaging.  The outer make only supplies
+      # the axes; JOBS reaches the inner make through the Makefile.
+      - name: Build and package
+        run: |
+          set -euo pipefail
+          make JOBS="$BUILD_JOBS" \
+            MODEM_MANAGER="$MODEM" \
+            WIFI="$WIFI_STACK" \
+            PWM_FAN="$PWM_FAN" 2>&1 | tee "build-$MODEM.log"
+
+      - name: Check the three expected packages
+        run: |
+          set -euo pipefail
+          base="out/nradio_c2000-max-SD_25.12-$MODEM"
+          for f in "$base.img" "$base-bootonly.img" "$base-sysupgrade.tar"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::missing or empty: $f"
+              exit 1
+            fi
+            ls -lh "$f"
+          done
+          # The packaging scripts already validate the tar members and sizes;
+          # this is a last guard against uploading a half-written artifact.
+          tar tf "$base-sysupgrade.tar" >/dev/null
+          echo "variant: $MODEM"
+          cat out/build-info.txt
+
+      - name: Upload assets to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          base="out/nradio_c2000-max-SD_25.12-$MODEM"
+          mkdir -p release
+          cp -- "$base.img" "$base-bootonly.img" "$base-sysupgrade.tar" release/
+          gh release upload "$TAG" release/* --clobber
+
+      - name: Upload build log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ matrix.modem }}
+          path: build-${{ matrix.modem }}.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  # ------------------------------------------------------------------ publish
+  # Download the 12 firmware assets from the draft and write one combined
+  # SHA256SUMS.  This runs even for a manual "keep as draft" build, so a draft
+  # is always complete; only the final flip to published is conditional.
+  publish:
+    name: Finalize release
+    needs:
+      - prepare
+      - build
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Download assets and write SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          assets=$(mktemp -d)
+          trap 'rm -rf "$assets"' EXIT
+          gh release download "$TAG" \
+            --pattern 'nradio_c2000-max-SD_25.12-*' \
+            --dir "$assets"
+          count=$(find "$assets" -maxdepth 1 -type f | wc -l)
+          if [ "$count" -ne 12 ]; then
+            echo "::error::expected 12 firmware assets, found $count"
+            find "$assets" -maxdepth 1 -type f -printf '%f\n' | sort
+            exit 1
+          fi
+          (cd "$assets" && LC_ALL=C sha256sum ./* | sed 's|  \./|  |' | sort -k2) > SHA256SUMS
+          wc -l SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+
+      - name: Publish the draft
+        if: needs.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then
+            gh release edit "$TAG" --draft=false
+          fi
+          gh release view "$TAG" --json url,isDraft \
+            --jq '"release: \(.url) (draft=\(.isDraft))"'
