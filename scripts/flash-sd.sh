@@ -5,9 +5,9 @@
 #   sudo ./scripts/flash-sd.sh /dev/sdX path/to/image.img
 #
 # Without an explicit image, the newest out/nradio_c2000-max-SD_25.12-*.img
-# (excluding the *-bootonly.img variant) is used, so after
-# `make MODEM_MANAGER=mt5700` you can simply run `make flash DEV=/dev/sdX`
-# without naming the stack.
+# is used, so after `make MODEM_MANAGER=mt5700` you can simply run
+# `make flash DEV=/dev/sdX` without naming the stack.  (Old *-bootonly.img
+# files from builds before 2026-12 are still skipped.)
 #
 # Only ever writes to the given block device; it refuses non-removable
 # devices, the device holding / or /home, and anything smaller than the image.
@@ -64,6 +64,7 @@ read -r ans
 
 dd if="$IMG" of="$DEV" bs=4M conv=fsync status=progress
 sync
-sgdisk -e "$DEV" >/dev/null 2>&1 || true
 blockdev --flushbufs "$DEV" 2>/dev/null || true
-echo "done - power off, insert the card and boot"
+# The image carries the vendor GPT with a 200 MiB p6; the first boot grows it
+# to the whole card (c2000-growfs), so there is nothing to fix up here.
+echo "done - power off, insert the card and boot (p6 grows to the card on first boot)"

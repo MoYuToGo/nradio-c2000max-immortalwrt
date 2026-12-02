@@ -37,9 +37,9 @@ GitHub 访问不稳时重试；也可以预先在 `build/immortalwrt` 里手动
 `make defconfig` 会自动丢弃并提示。只要 `nradio_c2000-max` 这个 profile 还在
 （`grep nradio build/immortalwrt/.config`），构建就是对的。
 
-**`mkfs.f2fs` / `mkimage` 找不到**
+**`mkimage` / `mksquashfs` 找不到**
 `mkimage`、`mksquashfs4` 由固件构建过程自己生成在
-`build/immortalwrt/staging_dir/host/bin/`；`mkfs.f2fs` 需要宿主安装 `f2fs-tools`。
+`<源码树>/staging_dir/host/bin/`；都没有时说明还没跑过一次 `make`。
 
 **编译空间不足**
 完整构建约需 25 GB，`out/` 另占约 0.6 GB。
@@ -49,11 +49,33 @@ GitHub 访问不稳时重试；也可以预先在 `build/immortalwrt` 里手动
 **插卡后仍进原厂系统**
 - U-Boot 环境 `boot_from_sd` 必须为 1：串口里 `printenv boot_from_sd`；
 - 卡必须是 `dd` 出来的整盘镜像，不是拷贝文件；
-- 换过卡后 GPT 备份位置可能不对，写完后执行 `sgdisk -e /dev/sdX`。
+- 不要再手工 `sgdisk -e` / 扩分区：镜像里的 p6 只到 200 MiB，首次启动由
+  `c2000-growfs` 扩到卡尾（见下一条）。手工改表反而可能和它的判断打架。
 
 **启动卡在 `clk_disable_unused` 或直接 panic**
 SD DTB 必须带 `clk_ignore_unused`，且 PCIe 节点必须是 5 个时钟。
 检查 `dmesg | grep -c SDES` 应为 0。
+
+**overlay 只有 177 MB，SD 卡空间没用满**
+镜像只写到 squashfs 末尾（约 63.5 MiB），GPT 里的 p6 仍是 200 MiB（构建时不知道
+卡容量）；首次启动应把 p6 扩到卡尾，并在整卡上新建 f2fs：
+
+```sh
+cat /sys/class/block/mmcblk0p6/size      # 整卡约 60506112 扇区；409600 = 还没扩
+/usr/sbin/c2000-growfs -n -v             # 只看计划，不写盘
+df -h /overlay                           # 扩容后应≈整卡（32 GB 卡约 28.8 GB）
+```
+
+- p6 已经是整卡大小、但 `/overlay` 还小：overlay 是**上一次启动**按当时的
+  p6 建的 f2fs，fstools 不会自动扩已存在的 f2fs。`firstboot -y`（丢配置）或
+  `sysupgrade -n` 重建即可；`sysupgrade` 保留配置时也会重建。
+- p6 仍是 409600 扇区：看 `/usr/sbin/c2000-growfs -v` 的报错。常见原因是卡上
+  不是本仓库的 GPT（没有 `rootfs` 分区名、或 `rootfs` 不是最后一个分区），
+  或者用了 2026-12 之前的镜像（那时还没有这个钩子）——整盘重写一次。
+- 扩容失败不影响启动：退化行为就是旧的 177 MB overlay。
+- 刷小镜像后如果看到**上一套系统的配置/文件**：正常 `dd` 会连 GPT 前缀一起重写，
+  钩子必然扩容并清掉旧 overlay；只有 p6 被手工扩过（`sgdisk`/`parted`）时才会
+  跳过清理。`firstboot -y` 重建 overlay 即可（丢配置）。
 
 **rootfs 挂不上 / 进不了系统**
 squashfs 必须用 `-comp xz -b 262144 -no-xattrs -all-root` 生成。

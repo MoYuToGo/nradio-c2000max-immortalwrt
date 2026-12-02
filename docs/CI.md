@@ -1,14 +1,14 @@
 # GitHub Actions：自动构建与发布
 
 `.github/workflows/build-release.yml` 在 GitHub 的 Ubuntu 24.04 runner 上构建
-**四个 modem 变体**，每个变体产出 3 个包，全部挂到同一条 release：
+**四个 modem 变体**，每个变体产出 2 个包，全部挂到同一条 release：
 
-| 变体 | 完整镜像 | bootonly | 系统内升级 |
-|---|---|---|---|
-| `qmodem`（默认） | `...-qmodem.img` | `...-qmodem-bootonly.img` | `...-qmodem-sysupgrade.tar` |
-| `mt5700` | `...-mt5700.img` | `...-mt5700-bootonly.img` | `...-mt5700-sysupgrade.tar` |
-| `5gmodem` | `...-5gmodem.img` | `...-5gmodem-bootonly.img` | `...-5gmodem-sysupgrade.tar` |
-| `simple` | `...-simple.img` | `...-simple-bootonly.img` | `...-simple-sysupgrade.tar` |
+| 变体 | 整盘镜像（约 63.5 MiB） | 系统内升级 |
+|---|---|---|
+| `qmodem`（默认） | `...-qmodem.img` | `...-qmodem-sysupgrade.tar` |
+| `mt5700` | `...-mt5700.img` | `...-mt5700-sysupgrade.tar` |
+| `5gmodem` | `...-5gmodem.img` | `...-5gmodem-sysupgrade.tar` |
+| `simple` | `...-simple.img` | `...-simple-sysupgrade.tar` |
 
 第一版固定 `WIFI=mt76`、`PWM_FAN=0`；Wi-Fi 私有驱动和风扇变体还没有进矩阵。
 镜像名里的 `25.12` 是本次基线版本，标签规则与本地构建完全一致
@@ -66,13 +66,13 @@ sysupgrade 包；workflow 不重复实现这些逻辑。
 | 任务 | 说明 |
 |---|---|
 | `prepare` | 解析标签、建 draft release、生成 release notes；校验标签提交 |
-| `build`（×4） | 装依赖、必要时装 Rust target、`make`、校验 3 个产物、上传到 draft |
-| `publish` | 下载 12 个固件资产、生成合并的 `SHA256SUMS`、按需把 draft 转为正式 release |
+| `build`（×4） | 装依赖、必要时装 Rust target、`make`、校验 2 个产物、上传到 draft |
+| `publish` | 下载 8 个固件资产、生成合并的 `SHA256SUMS`、按需把 draft 转为正式 release |
 
 ### 为什么直接传到 draft release，而不是用 artifact？
 
-4 套镜像约 1.3 GB。GitHub Free 的私有仓库只有 500 MB Actions artifact 配额，
-用 `actions/upload-artifact` 会在上传阶段失败。构建任务直接把资产传到
+4 套镜像约 0.4 GB（每个镜像 63.5 MiB + 34 MiB 升级包）。GitHub Free 的私有仓库
+只有 500 MB Actions artifact 配额，重跑一次就可能超出；构建任务直接把资产传到
 release，`publish` 再从 draft 下载并算校验和；release 资产不占用 Actions
 artifact 配额。构建日志仍然用 artifact 保存 7 天，体积很小。
 
@@ -115,7 +115,7 @@ Android SDK、.NET、CodeQL、GHC、Swift、Boost 等预装工具链，要求清
 
 ## 5. 下载与校验
 
-release 里的 `SHA256SUMS` 由 `publish` 任务对 12 个固件资产重新计算，格式与
+release 里的 `SHA256SUMS` 由 `publish` 任务对 8 个固件资产重新计算，格式与
 `sha256sum -c` 兼容：
 
 ```sh
@@ -128,12 +128,18 @@ sudo dd if=nradio_c2000-max-SD_25.12-qmodem.img of=/dev/sdX bs=4M conv=fsync sta
 sync
 ```
 
+镜像约 63.5 MiB（只写到 squashfs 末尾）；卡比镜像大时**不用**手工 `sgdisk -e`
+或扩分区。首次启动 `c2000-growfs` 会把 p6 扩到卡尾、清掉 overlay 位置的旧数据，
+libfstools 随即在整张卡上建 f2fs overlay（见 `TROUBLESHOOTING.md` 的
+「overlay 只有 177 MB」）。
+
 - **首次**必须写完整 `.img`；`sysupgrade.tar` 只能用于已经在跑本适配的卡。
 - 跨蜂窝栈升级必须 `sysupgrade -n`，否则旧的 UCI 默认项可能让新系统起不来。
 - 只写 SD 卡，**任何情况下都不要写 SPI NOR**。
 
-`bootonly` 镜像是截断到 squashfs 末尾的版本（不覆盖卡上已有 overlay），用于
-「卡已经分好区、只想替换 boot/kernel/rootfs」的场景；普通用户用完整 `.img` 即可。
+镜像只写到 squashfs 末尾（overlay 起点），所以不再区分 `bootonly`：写卡后
+首次启动会自动扩容。旧版本发布里的 `...-bootonly.img` 仍能启动，但里面没有
+扩容钩子，要扩容请用新镜像。
 
 ---
 
@@ -164,11 +170,11 @@ sync
 | 标签提交不匹配 | 删掉旧 tag/release，或换新标签；不要强行把新镜像挂到旧标签 |
 | 构建失败后留下 draft | 修复后 **Re-run all jobs**；prepare 会复用该 draft 并覆盖同名资产 |
 | 重跑时无法覆盖已发布资产 | 仓库启用了 release immutability；已发布 release 的资产不可改，换新标签重发 |
-| `expected 12 firmware assets` | 旧 draft 里有上一版矩阵的残留资产；删掉多余资产或整条 draft 后重跑 |
+| `expected 8 firmware assets` | 旧 draft 里有上一版矩阵的残留资产；删掉多余资产或整条 draft 后重跑 |
 | `5gmodem` 接近 350 分钟超时 | 用更大的 runner，或把它拆成单独 workflow / 降低并行度 |
 | release 是 draft，没自动发布 | 手动运行时 `publish` 没勾选；在 GitHub UI 里 Publish，或 `gh release edit <tag> --draft=false` |
 
-`publish` 任务即使 `publish=false` 也会运行：它会下载 12 个资产、生成
+`publish` 任务即使 `publish=false` 也会运行：它会下载 8 个资产、生成
 `SHA256SUMS` 并上传，只是最后不把 draft 转正。所以手动构建留下的 draft 也是完整的。
 
 ---

@@ -2,15 +2,18 @@
 # GitHub release.
 #
 # First version: the four modem stacks only, with WIFI=mt76 and PWM_FAN=0.
-# Each variant produces exactly three packages:
+# Each variant produces exactly two packages:
 #
-#   nradio_c2000-max-SD_25.12-<label>.img              full card image
-#   nradio_c2000-max-SD_25.12-<label>-bootonly.img     truncated at the rootfs
+#   nradio_c2000-max-SD_25.12-<label>.img              card image (~63.5 MiB)
 #   nradio_c2000-max-SD_25.12-<label>-sysupgrade.tar   in-system upgrade
 #
+# The image stops where the overlay starts; the first boot grows p6 to the card
+# and creates the full-size overlay (src/c2000-growfs.c).
+#
 # The build jobs upload their assets straight to a draft release instead of
-# using actions/upload-artifact: four image sets are ~1.3 GB, which would not
-# fit the 500 MB artifact quota of a private repository on the free plan.  A
+# using actions/upload-artifact: four image sets are ~0.4 GB, close enough to
+# the 500 MB artifact quota of a private repository on the free plan that a
+# retry would not fit.  Uploading to the release also keeps that quota free.  A
 # final job writes SHA256SUMS and publishes the draft (unless a manual run
 # asked to keep it as a draft).
 #
@@ -141,7 +144,7 @@ jobs:
             cat <<'EOF'
           ## 资产
 
-          四个蜂窝管理栈，每套 3 个包，共 12 个固件文件：
+          四个蜂窝管理栈，每套 2 个包，共 8 个固件文件：
 
           | 变体 | 管理栈 | 完整 SD 镜像 |
           |---|---|---|
@@ -152,10 +155,12 @@ jobs:
 
           每个变体同时提供：
 
-          - `...-bootonly.img`：截断到 squashfs 末尾、保留卡上已有 overlay，配合已分区的卡使用；
           - `...-sysupgrade.tar`：SD 系统内升级包，不能用于首刷。
 
-          `SHA256SUMS` 在所有构建完成后生成，覆盖全部 12 个固件资产。
+          镜像只写到 squashfs 末尾（约 63.5 MiB），不再提供 `bootonly` 变体：
+          首次启动时 `c2000-growfs` 会把 p6 扩到卡尾并清掉 overlay 位置的旧数据。
+
+          `SHA256SUMS` 在所有构建完成后生成，覆盖全部 8 个固件资产。
 
           ## 刷写与升级
 
@@ -165,6 +170,9 @@ jobs:
           # 首次写卡（只写 SD 卡，不要写 SPI NOR）
           sudo dd if=nradio_c2000-max-SD_25.12-qmodem.img of=/dev/sdX bs=4M conv=fsync status=progress
           sync
+
+          # 首次启动时 c2000-growfs 会把 p6 扩到卡尾并修正 GPT，
+          # 不需要手工执行 sgdisk -e 或扩分区。
 
           # 卡内升级；跨蜂窝栈必须 -n
           sysupgrade -n nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar
@@ -289,11 +297,11 @@ jobs:
             WIFI="$WIFI_STACK" \
             PWM_FAN="$PWM_FAN" 2>&1 | tee "build-$MODEM.log"
 
-      - name: Check the three expected packages
+      - name: Check the two expected packages
         run: |
           set -euo pipefail
           base="out/nradio_c2000-max-SD_25.12-$MODEM"
-          for f in "$base.img" "$base-bootonly.img" "$base-sysupgrade.tar"; do
+          for f in "$base.img" "$base-sysupgrade.tar"; do
             if [ ! -s "$f" ]; then
               echo "::error::missing or empty: $f"
               exit 1
@@ -314,7 +322,7 @@ jobs:
           set -euo pipefail
           base="out/nradio_c2000-max-SD_25.12-$MODEM"
           mkdir -p release
-          cp -- "$base.img" "$base-bootonly.img" "$base-sysupgrade.tar" release/
+          cp -- "$base.img" "$base-sysupgrade.tar" release/
           gh release upload "$TAG" release/* --clobber
 
       - name: Upload build log

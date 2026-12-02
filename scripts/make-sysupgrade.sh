@@ -154,7 +154,7 @@ magic() {
 
 # --------------------------------------------------------------------- sums
 SUM_FILES=""
-for f in "$IMG_NAME" "$(basename "$IMG_NAME" .img)-bootonly.img" sd-kernel.itb; do
+for f in "$IMG_NAME" sd-kernel.itb; do
 	[ -f "$OUT/$f" ] && SUM_FILES="$SUM_FILES $f"
 done
 SUM_FILES="$SUM_FILES $(basename "$TAR")"

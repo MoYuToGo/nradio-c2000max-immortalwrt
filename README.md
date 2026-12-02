@@ -35,12 +35,12 @@ make
 ```sh
 # Debian / Ubuntu
 sudo apt install build-essential git python3 perl rsync unzip gawk wget file \
-     libncurses-dev libssl-dev zlib1g-dev f2fs-tools squashfs-tools \
+     libncurses-dev libssl-dev zlib1g-dev squashfs-tools \
      device-tree-compiler u-boot-tools
 
 # Arch
 sudo pacman -S base-devel git python rsync unzip gawk wget ncurses openssl \
-     zlib file f2fs-tools squashfs-tools dtc uboot-tools
+     zlib file squashfs-tools dtc uboot-tools
 ```
 
 ### 一键构建
@@ -100,7 +100,7 @@ MT5700_SRC=/path/to/luci-app-mt5700 ./scripts/build.sh --modem=mt5700
 ```
 
 GitHub Actions 会用同一组变量并行构建四个 modem 变体（`WIFI=mt76`、无风扇），
-每个变体产出完整镜像、bootonly 和 sysupgrade 三个包，见 [`docs/CI.md`](docs/CI.md)。
+每个变体产出整盘镜像和 sysupgrade 两个包，见 [`docs/CI.md`](docs/CI.md)。
 
 `QMODEM_FEED` / `FIVEGMODEM_FEED` 仍然认（分别等价于对应的 `MODEM_FEED`）。
 `make MODEM_MANAGER=simple` 完全不需要这些源：不装任何模组管理前端，只用
@@ -160,11 +160,15 @@ SRC=/path/to/immortalwrt ./scripts/build.sh --no-fetch
 
 ### 只重新打包镜像
 
-改过 `overlay/`、`dts/`，或只是想重新打一次包，不必整体重编：
+只想重打一次包（改打包参数、换 `IMG_NAME` 等）时不必整体重编：
 
 ```sh
 make image
 ```
+
+注意 `make image` **只重打上一次构建的 rootfs**，不会重新应用 `overlay/`、`dts/`
+的改动（那些是 `build.sh` 在构建时装进源码树/rootfs 的）。改过它们要重新
+`make`；只改了 `scripts/make-*.sh`、`sd/` 时才用 `make image`。
 
 镜像名取自 `out/build-info.txt` 里记录的标签，所以**不用**再传 `MODEM_MANAGER=`。
 如果上次只跑了 `make prepare`（没有真正编译），或者 `.config` 在这次构建之后
@@ -180,9 +184,8 @@ make image
 
 | 文件 | 说明 |
 |---|---|
-| `out/nradio_c2000-max-SD_25.12-qmodem.img` | 默认变体**完整 SD 镜像**（约 254 MB），`dd` 到整张卡 |
+| `out/nradio_c2000-max-SD_25.12-qmodem.img` | 默认变体**完整 SD 镜像**（约 63.5 MiB），`dd` 到整张卡 |
 | `out/nradio_c2000-max-SD_25.12-<标签>.img` | 其它变体镜像，标签由三个轴拼成 |
-| `out/nradio_c2000-max-SD_25.12-<标签>-bootonly.img` | 截断到 rootfs 起始的版本，配合已分区卡 |
 | `out/nradio_c2000-max-SD_25.12-<标签>-sysupgrade.tar` | **SD 系统内升级包**（`sysupgrade` 用），首刷不能 `dd` 它 |
 | `out/build-info.txt` | 上一次构建的变体、REF、`.config` 哈希（`make image` 用它命名并校验） |
 | `out/sd-kernel.itb` | p5 用的 kernel + DTB（FIT），可单独替换 |
@@ -203,9 +206,8 @@ make image
 
 仓库带一条 `.github/workflows/build-release.yml`：推送 `v*` 标签（或在 Actions
 页手动运行）会在 GitHub 上并行构建 **qmodem / mt5700 / 5gmodem / simple**
-四个 modem 变体，每个变体产出完整镜像、`-bootonly.img` 和
-`-sysupgrade.tar` 三个包，全部挂到同一条 release，并生成合并的
-`SHA256SUMS`。
+四个 modem 变体，每个变体产出整盘镜像和 `-sysupgrade.tar` 两个包，
+全部挂到同一条 release，并生成合并的 `SHA256SUMS`。
 
 第一版固定 `WIFI=mt76`、`PWM_FAN=0`；release 的创建、权限、资源和排错说明见
 [`docs/CI.md`](docs/CI.md)。
@@ -221,9 +223,8 @@ sudo ./scripts/flash-sd.sh /dev/sdX      # 自动选 out/ 中最近构建的镜�
 make flash DEV=/dev/sdX
 ```
 
-脚本默认写 `out/nradio_c2000-max-SD_25.12-*.img` 里 **mtime 最新**的一个
-（自动排除 `*-bootonly.img`），所以刚编完 mt5700 就直接 `make flash`，
-不需要再指定变体。写卡与变体无关；需要指定镜像时：
+脚本默认写 `out/nradio_c2000-max-SD_25.12-*.img` 里 **mtime 最新**的一个，
+所以刚编完 mt5700 就直接 `make flash`，不需要再指定变体。写卡与变体无关；需要指定镜像时：
 
 ```sh
 # 直接给镜像路径
@@ -238,9 +239,13 @@ make flash DEV=/dev/sdX IMG=out/nradio_c2000-max-SD_25.12-mt5700.img
 
 ```sh
 sudo dd if=out/nradio_c2000-max-SD_25.12-mt5700.img of=/dev/sdX bs=4M conv=fsync status=progress
-sudo sgdisk -e /dev/sdX     # 卡比镜像大时修正备份 GPT
 sync
 ```
+
+镜像约 63.5 MiB：只写到 squashfs 末尾（也就是 overlay 的起点），卡再大也只写这一份；
+**不要**再手工 `sgdisk -e` 或扩分区。首次启动时 `/usr/sbin/c2000-growfs`
+会把 p6 扩到卡尾、修正主/备 GPT、清掉 overlay 位置上的旧数据，libfstools
+接着在整张卡上创建 f2fs overlay（见 §7）。
 
 插卡上电即从 SD 启动（U-Boot 已设 `boot_from_sd=1`）。**不要**对 SPI NOR 做任何写操作，
 拔卡即可回到原厂系统。
@@ -354,6 +359,7 @@ scripts/mt5700-toolchain.sh    mt5700 Rust 后端的交叉工具链（rust-lld +
 scripts/make-sd-image.sh       固件 -> SD 镜像 + sysupgrade tar（读 build-info 命名与校验）
 scripts/make-sysupgrade.sh     固件产物 -> SD sysupgrade tar（pad / metadata / 校验）
 scripts/flash-sd.sh            写卡（带安全检查）
+src/c2000-growfs.c             首次启动把 p6 扩到卡尾的小工具（C，静态链接）
 docs/                          变体机制、修改清单、硬件说明、HNAT、排错
 docs/CI.md                     GitHub Actions 构建/发布说明（矩阵、权限、排错）
 ```
@@ -374,11 +380,31 @@ docs/CI.md                     GitHub Actions 构建/发布说明（矩阵、权
 | p3 factory | 9216 | 4 MiB | 可选，原厂 Factory 备份 |
 | p4 fip | 17408 | 2 MiB | 全零 |
 | p5 kernel | 21504 | 32 MiB | FIT：kernel + SD DTB |
-| p6 rootfs | 87040 | 200 MiB | squashfs + f2fs 覆盖层 |
+| p6 rootfs | 87040 | 200 MiB（镜像里的最小值，首次启动扩到卡尾） | squashfs + f2fs 覆盖层 |
 
 p6 内部：squashfs 在偏移 0，f2fs（label `rootfs_data`）在 `align64k(squashfs 大小)`，
-由 fstools 的 `rootdisk` 驱动自动发现并挂成 overlay —— 这是 OpenWrt 的标准机制，
-不需要任何自定义脚本。由于偏移由 squashfs 大小决定，打包脚本每次都会重新计算。
+由 fstools 的 `rootdisk` 驱动自动发现并挂成 overlay —— 这是 OpenWrt 的标准机制。
+镜像里只写 squashfs，**不预置 f2fs**：overlay 要占多大取决于卡容量，构建时不知道。
+首次启动的顺序是：
+
+1. `/lib/preinit/79-c2000-growfs`（preinit，早于 `80_mount_root`）调用
+   `c2000-growfs`：把 GPT 里 `rootfs` 分区（p6）的 `last_lba` 改成
+   `卡扇区数 - 34`，重算 entries/header 的 CRC，**先写备份 GPT、再写主 GPT**，
+   最后用 `BLKPG_RESIZE_PARTITION` 把新尺寸直接告诉运行中的内核
+   （不做整表重读：p6 正被挂成 `/`）。
+2. `80_mount_root` → libfstools 的 `rootdisk` 在 p6 尾部看到未格式化区域（FS_NONE），
+   就在对应的 loop 设备上 `mkfs.f2fs -l rootfs_data` 并挂成 overlay。
+
+镜像本身只写到 squashfs 末尾（约 63.5 MiB）：p6 尾部不在镜像里，卡上那个位置
+可能还是**上一张系统留下的旧 f2fs**。所以 `c2000-growfs` 在扩容时会把
+`align64k(bytes_used)` 处的 4 KiB 清零（除非那里是 `sysupgrade` 写下的 gzip
+配置备份），保证 fstools 看到的是 FS_NONE、按整卡新建 overlay。
+
+所以第一次启动后 `df -h /overlay` 就是整张卡（32 GB 卡约 28.8 GB）。
+`c2000-growfs` 每次启动都会跑，但幂等：p6 已经到卡尾就什么都不做；**只扩容、
+不缩小**（厂商 GPT 把 p6 结尾写在 LBA 496639，而这张表假设的盘比它自带的
+254 MB 镜像还大 33 个扇区，这种"表比盘大"的情况原样保留）。
+中途断电最坏是本轮不扩容：备份 GPT 先写，主 GPT 仍是旧的、卡照常启动。
 
 ### 设备树的两处关键修改
 
@@ -413,6 +439,9 @@ FIT 里只需要 kernel + DTB（约 14 MB，p5 有 32 MiB）。
   C2000-MAX 不需要。
 - `sysupgrade` 只保留配置，不保留 overlay 里已安装的软件包；跨变体升级要 `-n`。
   升级包首次生效必须先整盘写一次卡（旧镜像没有 SD 分支），详见 §4。
+- 扩容只发生在这个版本及以后的首次启动：2026-12 之前镜像写的卡（overlay 只有
+  177 MB）必须整盘重写一次；重写后（以及此后的 `sysupgrade`）overlay 会在启动时
+  按整卡大小重建。
 
 ---
 

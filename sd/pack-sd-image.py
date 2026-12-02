@@ -9,17 +9,29 @@ sd/gpt-prefix.bin):
     p3 factory     LBA   9216    4 MiB     optional, vendor Factory dump
     p4 fip         LBA  17408    2 MiB     zeros
     p5 kernel      LBA  21504   32 MiB     FIT: kernel + SD dtb   (this script)
-    p6 rootfs      LBA  87040  200 MiB     squashfs + f2fs overlay
+    p6 rootfs      LBA  87040  200 MiB     squashfs (+ f2fs overlay on first boot)
 
-p6 is a single 200 MiB partition holding:
+p6 is a single partition of 200 MiB (the minimum: the card may be much
+larger) holding:
 
     [0, len(squashfs))                  squashfs (mounts as /)
-    [align64k(len(squashfs)), 200 MiB)  f2fs labelled rootfs_data
+    [align64k(len(squashfs)), ...)      f2fs labelled rootfs_data, created by
+                                        libfstools on the first boot
 
 The kernel mounts PARTLABEL=rootfs read-only; fstools ("rootdisk" driver)
 then computes the squashfs size, aligns it up to 64 KiB and attaches the
-f2fs filesystem as the writable overlay.  The overlay offset is therefore
-derived from the squashfs size at build time and must not be hardcoded.
+writable overlay behind it.
+
+The image written here therefore ends exactly where the overlay starts
+(align64k(bytes_used) inside p6): only the squashfs is stored, nothing else.
+On the first boot src/c2000-growfs grows p6 to the end of the card, wipes
+whatever the previous content of the card was at the overlay offset (unless it
+is a sysupgrade config archive) and libfstools formats the f2fs over the whole
+card.  That keeps the image at ~64 MiB instead of ~250 MiB and still gives a
+full-card overlay.
+
+There is deliberately no option to pre-format the overlay here: the first boot
+always re-creates it at the size of the (grown) card.
 """
 import argparse
 import os
@@ -31,7 +43,6 @@ P5_OFF = 21504 * 512
 P5_SIZE = 32 * 1024 * 1024
 P6_OFF = 87040 * 512
 P6_SIZE = 409600 * 512
-FULL_SIZE = P6_OFF + P6_SIZE
 GPT_PREFIX_LEN = 34 * 512
 OVERLAY_ALIGN = 65536
 
@@ -69,9 +80,7 @@ def main():
                     help="file holding the first 34 sectors of the vendor SD image")
     ap.add_argument("--kernel", required=True, help="p5 FIT (kernel + dtb)")
     ap.add_argument("--squashfs", required=True)
-    ap.add_argument("--overlay", required=True, help="f2fs image for p6")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--bootonly", help="optional truncated image ending at the squashfs")
     ap.add_argument("--factory", help="optional vendor Factory dump for p3")
     a = ap.parse_args()
 
@@ -81,31 +90,18 @@ def main():
 
     sq = os.path.getsize(a.squashfs)
     off = align(sq)
-    ov = os.path.getsize(a.overlay)
-    if off + ov != P6_SIZE:
-        raise SystemExit("overlay must be exactly %d bytes for a %d byte squashfs "
-                         "(got %d)" % (P6_SIZE - off, sq, ov))
+
     if os.path.getsize(a.kernel) > P5_SIZE:
         raise SystemExit("kernel FIT does not fit the 32 MiB p5 partition")
+    if off + 8 * 1024 * 1024 > P6_SIZE:
+        raise SystemExit("squashfs (%d bytes) leaves no room for the overlay "
+                         "in p6 (%d bytes)" % (sq, P6_SIZE))
 
-    tmp = a.out + ".p6.tmp"
-    with open(tmp, "wb") as f:
-        f.truncate(P6_SIZE)
-        with open(a.squashfs, "rb") as s:
-            f.seek(0)
-            f.write(s.read())
-        with open(a.overlay, "rb") as o:
-            f.seek(off)
-            f.write(o.read())
-        f.flush()
-        os.fsync(f.fileno())
-
-    print("squashfs %d bytes, overlay at +%d (%.1f MiB)"
-          % (sq, off, ov / 1048576))
-    write_image(a.out, gpt, a.factory, a.kernel, tmp, FULL_SIZE)
-    if a.bootonly:
-        write_image(a.bootonly, gpt, a.factory, a.kernel, a.squashfs, P6_OFF + sq)
-    os.unlink(tmp)
+    # The image stops where the overlay begins; the GPT still describes the
+    # 200 MiB p6 (grown to the card on first boot by src/c2000-growfs.c).
+    print("squashfs %d bytes, image ends at +%d (overlay created on first boot)"
+          % (sq, off))
+    write_image(a.out, gpt, a.factory, a.kernel, a.squashfs, P6_OFF + sq)
 
 
 if __name__ == "__main__":

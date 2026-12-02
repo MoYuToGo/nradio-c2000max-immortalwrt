@@ -17,7 +17,8 @@
    互斥符号自动生成并双向校验，见 [`VARIANTS.md`](VARIANTS.md)；
    蜂窝栈现有 `qmodem`（默认）、`mt5700`、`5gmodem`、`simple`
    （`overlay/modem/simple/` 里的简易脚本）；
-4. SD 双系统打包方式（p5 kernel FIT + p6 squashfs/f2fs）；
+4. SD 双系统打包方式（p5 kernel FIT + p6 squashfs/f2fs）；p6 在首次启动时
+   扩到整张卡（`src/c2000-growfs.c` + preinit 钩子）；
 5. SD 系统内 `sysupgrade`（tar + `emmc_upgrade_tar`，与 NAND 的 FIT 路径按
    `/proc/cmdline` 分流）和对应的升级包产物。
 
@@ -104,6 +105,22 @@ self-contained musl 完成最终静态链接；`ring` 等依赖的 C/汇编复�
 `package/luci-app-mt5700` 删掉。改成 `local` 后，`--modem=mt5700` 的在线
 `src-pkg` 路径才能正常走到补丁步骤（离线 `MT5700_SRC=` 路径不受影响）。
 
+### 1.6 板级助手：首次启动扩容（`src/c2000-growfs.c`）
+
+镜像只能按 200 MiB 的 p6 打包（构建时不知道卡多大），overlay 想吃到整张卡
+要在目标机上做一次分区扩容。仓库里为此加了一个 C 助手和一处 preinit 钩子：
+
+| 文件 | 作用 |
+|---|---|
+| `src/c2000-growfs.c` | 改 GPT 让 `rootfs` 分区（p6）到卡尾，并用 `BLKPG_RESIZE_PARTITION` 让运行中的内核立即看到新尺寸 |
+| `overlay/base/lib/preinit/79-c2000-growfs` | 在 `preinit_main` 上注册钩子，排在 `80_mount_root` 之前 |
+
+它不是 OpenWrt 包，而是由 `scripts/make-sd-image.sh` 用构建树里的
+`aarch64-openwrt-linux-musl-gcc -static` 编译后直接装进 squashfs 的
+`/usr/sbin/`（`out/c2000-growfs` 同时留一份，便于用 `file`/`readelf` 检查）。
+这样 `make image` 和 `make` 都会把它带进镜像，`sysupgrade` 包的 `root`
+成员里也有它。细节见 §4.2。
+
 ---
 
 ## 2. 内核：没有新增补丁
@@ -153,17 +170,20 @@ patch/WM 固件全部正常。
 | p3 factory | 9216 | 4 MiB | 可选，原厂 Factory 副本 |
 | p4 fip | 17408 | 2 MiB | 全零 |
 | p5 kernel | 21504 | 32 MiB | kernel-only FIT（约 14 MB） |
-| p6 rootfs | 87040 | 200 MiB | squashfs + f2fs 覆盖层 |
+| p6 rootfs | 87040 | 200 MiB（镜像最小值，首启扩到卡尾） | squashfs + f2fs 覆盖层 |
 
 p5 的 FIT 只包含 **kernel + SD DTB**，不带 initrd：内核按
 `root=PARTLABEL=rootfs` 直接挂 p6 的 squashfs。
 
 p6 内部：
 
-- squashfs 在偏移 0；
-- f2fs（label `rootfs_data`）在 `align64k(squashfs 大小)` 处，填满剩余空间；
+- squashfs 在偏移 0；镜像**只写到 squashfs 末尾**（`align64k(bytes_used)`，
+  约 63.5 MiB），p6 尾部不在镜像里；
+- f2fs（label `rootfs_data`）在 `align64k(squashfs 大小)` 处，填满剩余空间。
+  它**不预置在镜像里**：容量取决于卡，libfstools 在首次启动时用
+  `block_volume_format()` 的 FS_NONE 分支把 p6 尾部整段格式化出来；
 - fstools 的 `rootdisk` 驱动读取 squashfs 超级块算出大小、64K 对齐后
-  用 loop 设备把 f2fs 挂成 overlay。这是 OpenWrt 标准机制，无自定义脚本。
+  用 loop 设备把 f2fs 挂成 overlay。这是 OpenWrt 标准机制，fstools 本身没有改。
 
 因此 squashfs 的体积一旦变化，overlay 偏移和大小也必须跟着变，
 `sd/pack-sd-image.py` 每次都会重新计算。
@@ -210,6 +230,38 @@ SD 和 NAND 两个版本**共用同一个板名** `nradio,c2000-max`，但升级
 升级包由 `scripts/make-sysupgrade.sh` 生成（`make image` / `make sysupgrade`），
 用上游 `$SRC/scripts/sysupgrade-tar.sh` 保证 root 成员的 1 KiB 填充语义，再追加
 `fwtool` metadata 并回读 `cmp` 校验，最后进 `out/SHA256SUMS`。
+
+### 4.2 首次启动扩容（p6 占满整卡）
+
+`dd` 任何容量的卡都用同一份约 63.5 MiB 的镜像（只写到 squashfs 末尾）。
+让 overlay 吃到整张卡的是三个既有机制的组合，没有改内核、没有改 fstools：
+
+| 步骤 | 位置 | 做什么 |
+|---|---|---|
+| 1 | `/lib/preinit/79-c2000-growfs` | preinit 里注册 `preinit_main` 钩子，排在 `80_mount_root` 之前 |
+| 2 | `/usr/sbin/c2000-growfs` | 把 GPT 里 p6 的 `last_lba` 改成 `卡扇区数 − 34`，重算 entries/header CRC，先写备份 GPT 再写主 GPT，更新保护性 MBR 的大小；随后 `BLKPG_RESIZE_PARTITION` 让内核立即看到新尺寸 |
+| 3 | 同上，扩容时 | 把 `align64k(squashfs bytes_used)` 处的 4 KiB 清零，清掉卡上**上一张系统**留在 overlay 位置的旧 f2fs（若是 `sysupgrade` 写下的 gzip 配置备份则保留） |
+| 4 | libfstools `rootdisk` | 在 p6 尾部看到空区域（FS_NONE）→ `mkfs.f2fs -q -f -l rootfs_data` → 挂成 overlay |
+
+安全性质：
+
+- **只扩容、不缩小**：`last_lba` 已经不小于 `卡扇区数 − 34` 时直接返回。厂商
+  GPT 把 p6 的结尾写在 496639，而这张表假设的盘（496673 扇区）比它自带的
+  254 MB 镜像还大 33 个扇区，这种“表比盘大”的现状原样保留。
+- **只动最后一个分区**：要求 p6 的 GPT 名恰好是 `rootfs`，且没有起始 LBA
+  更大的分区；GPT 头/表 CRC 不对、运行中的根分区不是它时拒绝执行。
+- **断电安全**：先清旧 overlay 并 `fsync`，再写 GPT（备份先、主表后）。最坏结果
+  是这一轮按旧的 200 MiB 表启动，下次开机会重新扩容并再清一次；不会出现
+  “GPT 已扩、overlay 还是旧的”这种半套状态。
+- **不碰配置备份**：overlay 位置以 gzip 头（`1f 8b 08 00`）开头时视为
+  `sysupgrade` 的配置归档，原样保留，交给 fstools 解包重建。
+- **幂等**：每次启动都跑，已扩容时零写入。
+
+扩容后 f2fs 是 fstools 新建的，`sysupgrade` 路径也自动受益：升级时
+`emmc_copy_config` 把配置 tar 写到新的 overlay 起点，重启后 fstools 解出它、
+按当时的 p6 大小重新格式化、再把配置解回去（见 §4.1）。所以从支持 SD
+`sysupgrade` 的旧版本升级过来的卡，首次启动也会变成整卡 overlay；更早的
+镜像（`platform.sh` 还没 SD 分支）仍须整盘重写一次，见 README §4。
 
 ---
 

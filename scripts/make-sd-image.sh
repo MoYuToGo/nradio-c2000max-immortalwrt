@@ -111,13 +111,13 @@ MKIMAGE=$(pick "${MKIMAGE:-}" "$SRC/staging_dir/host/bin/mkimage" mkimage)
 MKSQUASHFS=$(pick "${MKSQUASHFS:-}" "$SRC/staging_dir/host/bin/mksquashfs4" mksquashfs)
 DTC=$(pick "${DTC:-}" "$LINUX_DIR/scripts/dtc/dtc" dtc)
 CPP=${CPP:-$(command -v cpp || true)}
-MKFS_F2FS=${MKFS_F2FS:-$(command -v mkfs.f2fs || true)}
+# Cross compiler for the board helper that grows p6 on first boot (see src/).
+CROSS_CC=$(ls "$SRC"/staging_dir/toolchain-*/bin/*-openwrt-linux-musl-gcc 2>/dev/null | head -1)
 
 [ -n "$MKIMAGE" ] || die "mkimage not found (built by the firmware build, or install u-boot-tools)"
 [ -n "$MKSQUASHFS" ] || die "mksquashfs not found (install squashfs-tools)"
 [ -n "$DTC" ] || die "dtc not found (install device-tree-compiler)"
 [ -n "$CPP" ] || die "cpp not found (install a C preprocessor)"
-[ -n "$MKFS_F2FS" ] || die "mkfs.f2fs not found (install f2fs-tools)"
 
 # ------------------------------------------------------- 1. SD device tree (DTB)
 log "compiling SD device tree"
@@ -143,7 +143,22 @@ sed -e "s|@KERNEL@|$KERNEL_IMAGE|g" -e "s|@DTB@|$OUT/sd.dtb|g" \
 $MKIMAGE -f "$OUT/sd-kernel.its" "$OUT/sd-kernel.itb" >/dev/null
 log "  $OUT/sd-kernel.itb ($(stat -c %s "$OUT/sd-kernel.itb") bytes)"
 
-# --------------------------------------------------------------- 3. rootfs
+# ------------------------------------------- 3. board helper (first-boot grow)
+# c2000-growfs rewrites the GPT so p6 fills the card and tells the running
+# kernel about it before libfstools formats the overlay (lib/preinit/79-...).
+# It is compiled here so it is part of the squashfs (and therefore of the
+# sysupgrade tar as well).
+[ -n "$CROSS_CC" ] && [ -x "$CROSS_CC" ] || die "cross compiler not found under $SRC/staging_dir
+  run 'make' once (or scripts/build.sh) so the OpenWrt toolchain exists"
+log "building c2000-growfs"
+STAGING_DIR="$SRC/staging_dir" \
+	$CROSS_CC -Os -s -static -o "$OUT/c2000-growfs" "$REPO_DIR/src/c2000-growfs.c" || \
+	die "failed to compile src/c2000-growfs.c"
+mkdir -p "$TARGET_ROOT/usr/sbin"
+install -m 0755 "$OUT/c2000-growfs" "$TARGET_ROOT/usr/sbin/c2000-growfs"
+log "  $OUT/c2000-growfs ($(stat -c %s "$OUT/c2000-growfs") bytes, static)"
+
+# --------------------------------------------------------------- 4. rootfs
 log "building squashfs"
 rm -f "$OUT/rootfs.squashfs"
 $MKSQUASHFS "$TARGET_ROOT" "$OUT/rootfs.squashfs" \
@@ -164,20 +179,18 @@ PAD=$(( (BYTES_USED + 65535) / 65536 * 65536 ))
 truncate -s "$PAD" "$OUT/rootfs.squashfs"
 log "  padded to $PAD bytes (align64k of bytes_used=$BYTES_USED)"
 
-# ------------------------------------------------------- 4. f2fs overlay in p6
+# ------------------------------------------------------- 5. fit check for p6
+# p6 is 200 MiB in the image and grows to the whole card on first boot.  The
+# overlay is *not* pre-formatted any more: libfstools creates it on the first
+# boot, at the size the kernel sees then (i.e. the grown partition), which is
+# how the overlay ends up filling the card.  Only the squashfs must fit.
 SQ=$PAD
-OFF=$(( (SQ + 65535) / 65536 * 65536 ))
 P6_SIZE=$(( 409600 * 512 ))
-OVL_SIZE=$(( P6_SIZE - OFF ))
-[ "$OVL_SIZE" -gt $(( 8 * 1024 * 1024 )) ] || die "squashfs too large for p6"
+OFF=$(( (SQ + 65535) / 65536 * 65536 ))
+[ "$SQ" -le $(( P6_SIZE - 8 * 1024 * 1024 )) ] || die "squashfs too large for p6"
+log "p6: squashfs ${SQ} bytes, overlay from +${OFF} created on first boot"
 
-log "creating f2fs overlay (offset $OFF, $(($OVL_SIZE / 1048576)) MiB)"
-rm -f "$OUT/overlay.img"
-truncate -s "$OVL_SIZE" "$OUT/overlay.img"
-$MKFS_F2FS -f -l rootfs_data "$OUT/overlay.img" >/dev/null 2>&1 || \
-	die "mkfs.f2fs failed"
-
-# ------------------------------------------------------------- 5. pack the card
+# ------------------------------------------------------------- 6. pack the card
 log "packing SD image"
 FACTORY_ARG=""
 if [ -n "$FACTORY" ]; then
@@ -190,12 +203,10 @@ python3 "$REPO_DIR/sd/pack-sd-image.py" \
 	--gpt-source "$REPO_DIR/sd/gpt-prefix.bin" \
 	--kernel "$OUT/sd-kernel.itb" \
 	--squashfs "$OUT/rootfs.squashfs" \
-	--overlay "$OUT/overlay.img" \
 	--out "$OUT/$IMG_NAME" \
-	--bootonly "$OUT/$(basename "$IMG_NAME" .img)-bootonly.img" \
 	$FACTORY_ARG
 
-# ------------------------------------------------------- 6. sysupgrade tar
+# ------------------------------------------------------- 7. sysupgrade tar
 # The SD system upgrades itself with a tar (emmc_upgrade_tar); the NAND
 # sysupgrade.itb must never be used on the card.  SYSUPGRADE=0 skips it and
 # `make sysupgrade` can build it later from the same artifacts.
@@ -203,7 +214,7 @@ if [ "$SYSUPGRADE" != 0 ]; then
 	SRC="$SRC" OUT="$OUT" LABEL="$LABEL" IMG_NAME="$IMG_NAME" \
 		"$REPO_DIR/scripts/make-sysupgrade.sh"
 else
-	(cd "$OUT" && sha256sum "$IMG_NAME" "$(basename "$IMG_NAME" .img)-bootonly.img" sd-kernel.itb > SHA256SUMS)
+	(cd "$OUT" && sha256sum "$IMG_NAME" sd-kernel.itb > SHA256SUMS)
 	log "SYSUPGRADE=0: skipped the sysupgrade package"
 fi
 
