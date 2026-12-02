@@ -183,8 +183,26 @@ jobs:
           EOF
           } > "$notes"
 
+          # A draft left by an earlier failed run belongs to the commit it was
+          # created for.  Once the tag has moved, publishing that draft would
+          # attach old notes (the commit SHA is in them) to the new commit, so
+          # drop the stale draft and build a fresh one.  Drafts carry no tag of
+          # their own, so deleting one leaves the pushed tag untouched.
+          if gh release view "$tag" --json isDraft --jq .isDraft >/dev/null 2>&1; then
+            draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
+            target=$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)
+            if [ "$draft" = true ] && [ "$target" != "$SHA" ]; then
+              echo "Dropping the stale draft for $tag (built $target, this run builds $SHA)."
+              gh release delete "$tag" --yes
+            fi
+          fi
+
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release $tag already exists; reusing it and replacing its assets."
+            # Keep the notes in step with the commit this run actually builds.
+            gh release edit "$tag" \
+              --title "$tag · NRadio C2000-MAX SD images" \
+              --notes-file "$notes"
           else
             create=(--draft --title "$tag · NRadio C2000-MAX SD images" --notes-file "$notes")
             if [ "$EVENT_NAME" = push ]; then
@@ -216,7 +234,9 @@ jobs:
           - 5gmodem
           - simple
     env:
-      MODEM: ${{ matrix.modem }}
+      # Not MODEM: make imports the environment and the Makefile refuses an
+      # environment-supplied MODEM (it is only the internal axis name now).
+      MODEM_STACK: ${{ matrix.modem }}
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout
@@ -293,14 +313,14 @@ jobs:
         run: |
           set -euo pipefail
           make JOBS="$BUILD_JOBS" \
-            MODEM_MANAGER="$MODEM" \
+            MODEM_MANAGER="$MODEM_STACK" \
             WIFI="$WIFI_STACK" \
-            PWM_FAN="$PWM_FAN" 2>&1 | tee "build-$MODEM.log"
+            PWM_FAN="$PWM_FAN" 2>&1 | tee "build-$MODEM_STACK.log"
 
       - name: Check the two expected packages
         run: |
           set -euo pipefail
-          base="out/nradio_c2000-max-SD_25.12-$MODEM"
+          base="out/nradio_c2000-max-SD_25.12-$MODEM_STACK"
           for f in "$base.img" "$base-sysupgrade.tar"; do
             if [ ! -s "$f" ]; then
               echo "::error::missing or empty: $f"
@@ -311,7 +331,7 @@ jobs:
           # The packaging scripts already validate the tar members and sizes;
           # this is a last guard against uploading a half-written artifact.
           tar tf "$base-sysupgrade.tar" >/dev/null
-          echo "variant: $MODEM"
+          echo "variant: $MODEM_STACK"
           cat out/build-info.txt
 
       - name: Upload assets to the draft release
@@ -320,7 +340,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          base="out/nradio_c2000-max-SD_25.12-$MODEM"
+          base="out/nradio_c2000-max-SD_25.12-$MODEM_STACK"
           mkdir -p release
           cp -- "$base.img" "$base-sysupgrade.tar" release/
           gh release upload "$TAG" release/* --clobber
@@ -336,7 +356,7 @@ jobs:
           retention-days: 7
 
   # ------------------------------------------------------------------ publish
-  # Download the 12 firmware assets from the draft and write one combined
+  # Download the 8 firmware assets from the draft and write one combined
   # SHA256SUMS.  This runs even for a manual "keep as draft" build, so a draft
   # is always complete; only the final flip to published is conditional.
   publish:
@@ -364,8 +384,8 @@ jobs:
             --pattern 'nradio_c2000-max-SD_25.12-*' \
             --dir "$assets"
           count=$(find "$assets" -maxdepth 1 -type f | wc -l)
-          if [ "$count" -ne 12 ]; then
-            echo "::error::expected 12 firmware assets, found $count"
+          if [ "$count" -ne 8 ]; then
+            echo "::error::expected 8 firmware assets, found $count"
             find "$assets" -maxdepth 1 -type f -printf '%f\n' | sort
             exit 1
           fi
