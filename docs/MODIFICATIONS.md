@@ -121,6 +121,38 @@ self-contained musl 完成最终静态链接；`ring` 等依赖的 C/汇编复�
 这样 `make image` 和 `make` 都会把它带进镜像，`sysupgrade` 包的 `root`
 成员里也有它。细节见 §4.2。
 
+### 1.7 全量 kmod 与 APK 签名（`ALL_KMODS=` / `SIGN_KEY=`）
+
+`ALL_KMODS=1`（默认 `0`）在 `scripts/build.sh` 写 `.config` 时追加
+`CONFIG_ALL_KMODS=y`，让所有能在当前内核配置下编译的 kmod 都编出来；它们默认
+`=m`，**不会**进镜像。`configs/config` 是一份完整配置，默认把大多数 kmod 显式
+写成 `# CONFIG_PACKAGE_kmod-... is not set`；显式 `n` 会压过 `ALL_KMODS` 的
+默认 `m`，所以脚本会先删掉这些负行（包括非选中变体生成的负行），再打开
+`ALL_KMODS`。不删的话只能编到默认的 238 个 kmod，而不是约 1000 个。
+编译完成后 `scripts/make-kmods.sh` 把
+`bin/targets/mediatek/filogic/packages/` 以及 per-feed 的
+`bin/packages/<arch>/<feed>/` 里的 `kmod-*.apk` 和匹配的
+`kernel-*.apk` 收进一个签名 APK 源：
+
+1. 用 `apk adbsign --sign-key` 逐个签名 `.apk`（apk 3.0.5 一次传多个文件只会签
+   第一个，所以脚本按文件循环）；
+2. 用 `apk mkndx --sign` 生成签名的 `packages.adb`，并生成 `index.json`；
+3. 写入 `SHA256SUMS`、`README.txt` 和公钥，打成
+   `out/nradio_c2000-max-kmods_25.12-<label>-<kver>.tar.gz`；
+4. 用 `openssl dgst -sha256 -sign` 生成分离签名 `.sig`。
+
+OpenWrt 25.12 使用 APK 而不是 opkg：`CONFIG_SIGNED_PACKAGES=y` 让构建用
+`$TOPDIR/private-key.pem` 签名包索引，`package/base-files` 把
+`$TOPDIR/public-key.pem` 装进镜像的 `/etc/apk/keys/`。所以
+`SIGN_KEY=<私钥>` 不只是“签名 kmods”，它同时决定镜像信任哪把公钥。
+`build.sh` 会导出公钥、校验密钥对，并在密钥变化时强制重建 `base-files`，
+避免复用构建树时镜像里留下旧公钥。
+
+CI 每个变体在构建时各自生成一把临时密钥（生成后立即 `add-mask`，签名后立即
+删除，不跨 job 传递），见 [`CI.md`](CI.md) §3；本地构建不传 `SIGN_KEY` 时继续用
+源码树里已有的密钥，不会自动丢弃。
+这条改动只影响构建/打包，不新增内核补丁。
+
 ---
 
 ## 2. 内核：没有新增补丁

@@ -16,9 +16,17 @@
 #   MODEM_MANAGER=  cellular stack   qmodem (default) | mt5700 | 5gmodem | simple
 #   WIFI=           Wi-Fi driver     mt76 (default)   | (a vendor stack can be added)
 #   PWM_FAN=0|1     optional 4-pin PWM fan
+#   ALL_KMODS=0|1   build every kernel module package, not just the ones in the
+#                   image (default 0).  When enabled, a signed APK feed is packed
+#                   into out/nradio_c2000-max-kmods_25.12-<label>-<kver>.tar.gz.
+#   SIGN_KEY=path   APK signing key (EC PEM private key); the public half is
+#                   derived and embedded in the image.  Without it the source
+#                   tree's existing key is used (or OpenWrt generates one).
 #
 #   make MODEM_MANAGER=mt5700             # luci-app-mt5700 instead of QModem
 #   make MODEM_MANAGER=simple PWM_FAN=1   # legacy 5g-up + the optional fan
+#   make ALL_KMODS=1                      # full kmods + signed kmods feed
+#   make ALL_KMODS=1 SIGN_KEY=key.pem     # ... signed with a specific key
 #HELP-END
 #
 JOBS ?= $(shell nproc 2>/dev/null || echo 4)
@@ -27,6 +35,10 @@ WIFI ?= mt76
 PWM_FAN ?= 0
 # 1 = also produce out/*-sysupgrade.tar (see scripts/make-sysupgrade.sh)
 SYSUPGRADE ?= 1
+# 1 = build every kmod package and pack a signed kmods feed (default off)
+ALL_KMODS ?= 0
+# Optional APK signing key (EC PEM).  The public key is derived by build.sh.
+SIGN_KEY ?=
 
 # MODEM is only the internal axis name (build.sh --modem). Accepting it on the
 # command line used to be ambiguous with MODEM_MANAGER and could silently build
@@ -35,7 +47,9 @@ ifneq ($(filter command line environment,$(origin MODEM)),)
   $(error MODEM= is not a make variable any more; pass MODEM_MANAGER=<id>)
 endif
 
-BUILD_ARGS := --modem=$(MODEM_MANAGER) --wifi=$(WIFI) $(if $(filter 1,$(PWM_FAN)),--with-pwmfan)
+BUILD_ARGS := --modem=$(MODEM_MANAGER) --wifi=$(WIFI) $(if $(filter 1,$(PWM_FAN)),--with-pwmfan) \
+	$(if $(filter 1,$(ALL_KMODS)),--all-kmods) \
+	$(if $(SIGN_KEY),--sign-key="$(SIGN_KEY)")
 
 # `make image` must not invent a variant: make-sd-image.sh reads out/build-info.txt
 # (written by the last build) and refuses to label an image with another variant.

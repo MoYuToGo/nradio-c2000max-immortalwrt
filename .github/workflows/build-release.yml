@@ -1,20 +1,29 @@
 # Build the NRadio C2000-MAX SD images on GitHub Actions and attach them to a
 # GitHub release.
 #
-# First version: the four modem stacks only, with WIFI=mt76 and PWM_FAN=0.
-# Each variant produces exactly two packages:
+# Four modem stacks (WIFI=mt76, PWM_FAN=0) each produce an image, a sysupgrade
+# tar, and a signed full-kmods feed (ALL_KMODS=1).  Every build generates its
+# own ephemeral APK signing key, masks it immediately, uses it for that
+# variant's image and kmods feed, and deletes it right after signing.  There is
+# no key shared between jobs and no signing secret in the repository.
 #
-#   nradio_c2000-max-SD_25.12-<label>.img              card image (~63.5 MiB)
-#   nradio_c2000-max-SD_25.12-<label>-sysupgrade.tar   in-system upgrade
+# Assets per run (20):
 #
-# The image stops where the overlay starts; the first boot grows p6 to the card
-# and creates the full-size overlay (src/c2000-growfs.c).
+#   4 x nradio_c2000-max-SD_25.12-<label>.img
+#   4 x nradio_c2000-max-SD_25.12-<label>-sysupgrade.tar
+#   4 x nradio_c2000-max-kmods_25.12-<label>-<kver>.tar.gz
+#   4 x ...tar.gz.sig
+#   4 x nradio_c2000-max-kmods_25.12-<label>-public-key.pem
+#
+# Each image embeds its own build's public key at
+# /etc/apk/keys/public-key.pem, so it trusts the kmods feed published next to
+# it.  Because the keys differ per variant, use the kmods tar and public key
+# that carry the same <label> as the image.
 #
 # The build jobs upload their assets straight to a draft release instead of
-# using actions/upload-artifact: four image sets are ~0.4 GB, close enough to
-# the 500 MB artifact quota of a private repository on the free plan that a
-# retry would not fit.  Uploading to the release also keeps that quota free.  A
-# final job writes SHA256SUMS and publishes the draft (unless a manual run
+# using actions/upload-artifact: four image sets plus four kmods feeds are far
+# beyond the 500 MB artifact quota of a private repository on the free plan.
+# A final job writes SHA256SUMS and publishes the draft (unless a manual run
 # asked to keep it as a draft).
 #
 # Trigger:
@@ -140,27 +149,69 @@ jobs:
             printf -- '- 仓库提交：`%s`\n' "$SHA"
             printf -- '- 上游基线：ImmortalWrt `openwrt-25.12` @ `%s`（Linux 6.12）\n' "$UPSTREAM_REF"
             printf -- '- 构建时间：`%s`\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            printf -- '- 变体：`modem=qmodem|mt5700|5gmodem|simple`，`wifi=%s`，PWM 风扇关闭\n\n' "$WIFI_STACK"
+            printf -- '- 变体：`modem=qmodem|mt5700|5gmodem|simple`，`wifi=%s`，PWM 风扇关闭\n' "$WIFI_STACK"
+            printf -- '- 全量 kmod：四个变体都以 `ALL_KMODS=1` 构建，各带一套签名 kmods 源\n'
+            printf -- '- 签名：每个变体构建时生成一把临时 APK 密钥，签名后立即删除；公钥随镜像和 release 发布\n\n'
             cat <<'EOF'
-          ## 资产
+          ## 镜像与 kmods 资产
 
-          四个蜂窝管理栈，每套 2 个包，共 8 个固件文件：
+          四个蜂窝管理栈，每个变体 5 个文件（共 20 个资产）：
 
-          | 变体 | 管理栈 | 完整 SD 镜像 |
-          |---|---|---|
-          | `qmodem`（默认） | QModem | `nradio_c2000-max-SD_25.12-qmodem.img` |
-          | `mt5700` | luci-app-mt5700（Rust 后端） | `nradio_c2000-max-SD_25.12-mt5700.img` |
-          | `5gmodem` | luci-app-5gmodem（ModemManager） | `nradio_c2000-max-SD_25.12-5gmodem.img` |
-          | `simple` | 旧的 5g-up 脚本 | `nradio_c2000-max-SD_25.12-simple.img` |
+          | 变体 | 完整 SD 镜像 | 系统内升级 | kmods 源 | kmods 签名 | kmods 公钥 |
+          |---|---|---|---|---|---|
+          | `qmodem`（默认） | `nradio_c2000-max-SD_25.12-qmodem.img` | `...-qmodem-sysupgrade.tar` | `nradio_c2000-max-kmods_25.12-qmodem-<kver>.tar.gz` | `...tar.gz.sig` | `...-qmodem-public-key.pem` |
+          | `mt5700` | `...-mt5700.img` | `...-mt5700-sysupgrade.tar` | `...-kmods_25.12-mt5700-<kver>.tar.gz` | `...tar.gz.sig` | `...-mt5700-public-key.pem` |
+          | `5gmodem` | `...-5gmodem.img` | `...-5gmodem-sysupgrade.tar` | `...-kmods_25.12-5gmodem-<kver>.tar.gz` | `...tar.gz.sig` | `...-5gmodem-public-key.pem` |
+          | `simple` | `...-simple.img` | `...-simple-sysupgrade.tar` | `...-kmods_25.12-simple-<kver>.tar.gz` | `...tar.gz.sig` | `...-simple-public-key.pem` |
 
-          每个变体同时提供：
+          `<kver>` 是内核标识（形如 `6.12.112-1-<vermagic>`）。`...-sysupgrade.tar`
+          只能用于已经在跑本适配的 SD 系统内升级，不能用于首刷。
 
-          - `...-sysupgrade.tar`：SD 系统内升级包，不能用于首刷。
+          ## 签名与信任
+
+          **每个变体在构建时各自生成一把新的 APK 签名密钥**：密钥生成后立即用
+          `::add-mask::` 屏蔽，只用于该变体镜像的包索引和 kmods 源；构建/签名
+          结束后立即从 runner 删除。私钥不进入仓库、release 或任何长期存储，
+          也没有跨 job 传递。
+
+          公钥已经写进对应镜像的 `/etc/apk/keys/public-key.pem`，同时以
+          `...-<label>-public-key.pem` 发布。kmods 包内也有 `public-key.pem`、
+          签名后的 `packages.adb` 和每个单独签名的 `.apk`。
+
+          **kmods 包必须和镜像使用同一个 `<label>`、来自同一条 release**。
+          不同变体的密钥不同，`qmodem` 的 kmods 源不会被 `mt5700` 镜像信任；
+          换 release 后旧 kmods 源也不会被新镜像信任。确实要混用时，把目标
+          kmods 包里的 `public-key.pem` 复制到 `/etc/apk/keys/` 再 `apk update`。
+
+          安装 kmods（以 `qmodem` 为例）：
+
+          ```sh
+          sha256sum -c SHA256SUMS
+          tar xzf nradio_c2000-max-kmods_25.12-qmodem-<kver>.tar.gz
+
+          # 在路由器上：把这个目录放到 /www/kmods，或通过 HTTP 提供
+          echo "http://<host>/nradio_c2000-max-kmods_25.12-qmodem-<kver>/packages.adb" \
+            >> /etc/apk/repositories.d/customfeeds.list
+          apk update
+          apk add kmod-<name>
+          ```
+
+          校验签名：
+
+          ```sh
+          openssl dgst -sha256 -verify nradio_c2000-max-kmods_25.12-qmodem-public-key.pem \
+            -signature nradio_c2000-max-kmods_25.12-qmodem-<kver>.tar.gz.sig \
+            nradio_c2000-max-kmods_25.12-qmodem-<kver>.tar.gz
+
+          # 与镜像内的公钥比对
+          openssl pkey -pubin -in /etc/apk/keys/public-key.pem -outform DER | sha256sum
+          ```
 
           镜像只写到 squashfs 末尾（约 63.5 MiB），不再提供 `bootonly` 变体：
           首次启动时 `c2000-growfs` 会把 p6 扩到卡尾并清掉 overlay 位置的旧数据。
 
-          `SHA256SUMS` 在所有构建完成后生成，覆盖全部 8 个固件资产。
+          `SHA256SUMS` 在所有构建完成后生成，覆盖全部 20 个资产（8 个镜像 +
+          4 个 kmods 包 + 4 个 kmods 签名 + 4 个 kmods 公钥）。
 
           ## 刷写与升级
 
@@ -222,7 +273,7 @@ jobs:
     name: Build ${{ matrix.modem }}
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 360
     permissions:
       contents: write
     strategy:
@@ -245,8 +296,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # The runner image has ~20 GB free; an ImmortalWrt build needs ~25 GB.
-      # Drop the preinstalled toolchains we do not use before starting.
+      # The runner image has ~20 GB free; an ImmortalWrt build with all kmods
+      # needs ~35 GB.  Drop the preinstalled toolchains we do not use first.
       - name: Free disk space
         run: |
           set -euo pipefail
@@ -261,9 +312,9 @@ jobs:
           docker image prune -af || true
           df -h /
           avail_kib=$(df --output=avail -k / | tail -n1 | tr -d ' ')
-          need_kib=$((28 * 1024 * 1024))
+          need_kib=$((36 * 1024 * 1024))
           if [ "$avail_kib" -lt "$need_kib" ]; then
-            echo "::error::only $((avail_kib / 1048576)) GiB free after cleanup; need at least 28 GiB"
+            echo "::error::only $((avail_kib / 1048576)) GiB free after cleanup; need at least 36 GiB"
             exit 1
           fi
 
@@ -274,7 +325,7 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential gcc g++ make git \
             python3 python3-setuptools \
-            perl rsync unzip zip gawk wget curl file tar patch \
+            perl rsync unzip zip gawk wget curl file tar patch openssl \
             bc bison flex gettext gperf libtool-bin autoconf automake pkg-config \
             cmake swig subversion time cpio bsdextrautils xxd \
             libncurses-dev libssl-dev zlib1g-dev libelf-dev \
@@ -306,18 +357,57 @@ jobs:
           rustc --version
           cargo --version
 
+      # Each variant gets its own key.  Masking starts before the key is used,
+      # and the private half is deleted immediately after the build (which is
+      # when the image index and the kmods feed have both been signed).
+      - name: Generate an ephemeral APK signing key
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/apk-signing"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$dir/private-key.pem"
+          openssl pkey -in "$dir/private-key.pem" -pubout -out "$dir/public-key.pem"
+          chmod 600 "$dir/private-key.pem"
+          # add-mask works on one line at a time: mask the whole base64 blob and
+          # every PEM line before anything can print them.
+          key_b64=$(base64 -w0 "$dir/private-key.pem")
+          echo "::add-mask::$key_b64"
+          while IFS= read -r line; do
+            [ -n "$line" ] && echo "::add-mask::$line"
+          done < "$dir/private-key.pem"
+          fp=$(openssl pkey -pubin -in "$dir/public-key.pem" -outform DER | sha256sum | cut -d' ' -f1)
+          echo "APK_KEY_DIR=$dir" >> "$GITHUB_ENV"
+          echo "APK_KEY_FINGERPRINT=$fp" >> "$GITHUB_ENV"
+          echo "ephemeral APK signing key: $fp"
+
       # scripts/build.sh performs the variant resolution, patch bookkeeping,
-      # feed setup, compilation and SD packaging.  The outer make only supplies
-      # the axes; JOBS reaches the inner make through the Makefile.
+      # feed setup, compilation, SD packaging and the signed kmods feed.  The
+      # outer make only supplies the axes; JOBS reaches the inner make through
+      # the Makefile.
       - name: Build and package
         run: |
           set -euo pipefail
           make JOBS="$BUILD_JOBS" \
             MODEM_MANAGER="$MODEM_STACK" \
             WIFI="$WIFI_STACK" \
-            PWM_FAN="$PWM_FAN" 2>&1 | tee "build-$MODEM_STACK.log"
+            PWM_FAN="$PWM_FAN" \
+            ALL_KMODS=1 \
+            SIGN_KEY="$APK_KEY_DIR/private-key.pem" 2>&1 | tee "build-$MODEM_STACK.log"
 
-      - name: Check the two expected packages
+      # Signing is over once the build step returns (the image index and the
+      # kmods feed are both signed inside it).  Delete the private key before
+      # any check/upload step runs; the public key in out/ is not sensitive.
+      - name: Delete the ephemeral signing key
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf "${APK_KEY_DIR:-$RUNNER_TEMP/apk-signing}"
+          rm -f "$GITHUB_WORKSPACE/build/immortalwrt/private-key.pem"
+          rm -f "$GITHUB_WORKSPACE/build/immortalwrt/public-key.pem"
+          echo "removed the ephemeral signing key"
+
+      - name: Check the expected packages
         run: |
           set -euo pipefail
           base="out/nradio_c2000-max-SD_25.12-$MODEM_STACK"
@@ -328,11 +418,44 @@ jobs:
             fi
             ls -lh "$f"
           done
+          kmods=$(ls out/nradio_c2000-max-kmods_25.12-"$MODEM_STACK"-*.tar.gz 2>/dev/null || true)
+          if [ -z "$kmods" ] || [ ! -s "$kmods" ]; then
+            echo "::error::no kmods feed was produced for $MODEM_STACK"
+            exit 1
+          fi
+          if [ ! -s "$kmods.sig" ]; then
+            echo "::error::missing detached signature: $kmods.sig"
+            exit 1
+          fi
+          if [ ! -s out/apk-signing-public-key.pem ]; then
+            echo "::error::missing out/apk-signing-public-key.pem"
+            exit 1
+          fi
+          tar tzf "$kmods" >/dev/null
+          openssl dgst -sha256 -verify out/apk-signing-public-key.pem \
+            -signature "$kmods.sig" "$kmods"
+          ls -lh "$kmods" "$kmods.sig"
+          echo "kmods feed: $kmods"
+
           # The packaging scripts already validate the tar members and sizes;
           # this is a last guard against uploading a half-written artifact.
           tar tf "$base-sysupgrade.tar" >/dev/null
+          # The image must trust the kmods feed signed with this build's key.
+          image_pub="$RUNNER_TEMP/image-apk-public-key.pem"
+          if ! unsquashfs -cat out/rootfs.squashfs etc/apk/keys/public-key.pem \
+                > "$image_pub" 2>/dev/null; then
+            echo "::error::could not read /etc/apk/keys/public-key.pem from out/rootfs.squashfs"
+            exit 1
+          fi
+          image_fp=$(openssl pkey -pubin -in "$image_pub" -outform DER | sha256sum | cut -d' ' -f1)
+          if [ "$image_fp" != "$APK_KEY_FINGERPRINT" ]; then
+            echo "::error::the image trusts a different APK key than this build"
+            exit 1
+          fi
+          echo "image trusts this build's APK signing key ($image_fp)"
           echo "variant: $MODEM_STACK"
           cat out/build-info.txt
+          cat out/kmods-info.txt
 
       - name: Upload assets to the draft release
         env:
@@ -341,8 +464,12 @@ jobs:
         run: |
           set -euo pipefail
           base="out/nradio_c2000-max-SD_25.12-$MODEM_STACK"
+          kmods=$(ls out/nradio_c2000-max-kmods_25.12-"$MODEM_STACK"-*.tar.gz)
           mkdir -p release
           cp -- "$base.img" "$base-sysupgrade.tar" release/
+          cp -- "$kmods" "$kmods.sig" release/
+          cp -- out/apk-signing-public-key.pem \
+                "release/nradio_c2000-max-kmods_25.12-$MODEM_STACK-public-key.pem"
           gh release upload "$TAG" release/* --clobber
 
       - name: Upload build log
@@ -356,9 +483,10 @@ jobs:
           retention-days: 7
 
   # ------------------------------------------------------------------ publish
-  # Download the 8 firmware assets from the draft and write one combined
-  # SHA256SUMS.  This runs even for a manual "keep as draft" build, so a draft
-  # is always complete; only the final flip to published is conditional.
+  # Download the 20 firmware assets from the draft, verify each kmods signature
+  # against its own public key, and write one combined SHA256SUMS.  This runs
+  # even for a manual "keep as draft" build, so a draft is always complete;
+  # only the final flip to published is conditional.
   publish:
     name: Finalize release
     needs:
@@ -381,14 +509,28 @@ jobs:
           assets=$(mktemp -d)
           trap 'rm -rf "$assets"' EXIT
           gh release download "$TAG" \
-            --pattern 'nradio_c2000-max-SD_25.12-*' \
+            --pattern 'nradio_c2000-max-*' \
             --dir "$assets"
           count=$(find "$assets" -maxdepth 1 -type f | wc -l)
-          if [ "$count" -ne 8 ]; then
-            echo "::error::expected 8 firmware assets, found $count"
+          if [ "$count" -ne 20 ]; then
+            echo "::error::expected 20 firmware assets, found $count"
             find "$assets" -maxdepth 1 -type f -printf '%f\n' | sort
             exit 1
           fi
+
+          for label in qmodem mt5700 5gmodem simple; do
+            kmods=$(find "$assets" -maxdepth 1 \
+              -name "nradio_c2000-max-kmods_25.12-$label-*.tar.gz" | head -n1)
+            pub="$assets/nradio_c2000-max-kmods_25.12-$label-public-key.pem"
+            if [ -z "$kmods" ] || [ ! -s "$kmods" ] || \
+               [ ! -s "$kmods.sig" ] || [ ! -s "$pub" ]; then
+              echo "::error::$label: kmods feed, signature or public key is missing"
+              exit 1
+            fi
+            openssl dgst -sha256 -verify "$pub" -signature "$kmods.sig" "$kmods"
+            tar tzf "$kmods" >/dev/null
+          done
+
           (cd "$assets" && LC_ALL=C sha256sum ./* | sed 's|  \./|  |' | sort -k2) > SHA256SUMS
           wc -l SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --clobber

@@ -31,6 +31,10 @@ make WIFI=mtk                                  # wifi/mtk 还不存在 → 明�
 就是这个轴上的合法取值。所以 `make WIFI=mtk` 在接入之前会直接失败并列出可用值，
 不会静默产出一个「以为是私有驱动、其实是默认配置」的镜像。
 
+`ALL_KMODS=0|1` 不是第四个轴：它不改变体、不改镜像内容，只决定是否把所有能编的
+kmod 都编出来并打包成签名 APK 源（默认关闭）。详见 [`CI.md`](CI.md) §3 和
+[`MODIFICATIONS.md`](MODIFICATIONS.md) §1.7。
+
 ---
 
 ## 2. 一个变体可以贡献什么
@@ -105,9 +109,9 @@ image     scripts/make-sd-image.sh 按标签命名并再次校验
 也从 `out/build-info.txt` 读标签，或用 `LABEL=` 覆盖）。**跨变体升级必须
 `sysupgrade -n`**：不同蜂窝栈/驱动栈的 UCI 默认项不兼容，保留配置容易起不来。
 
-GitHub Actions 第一版固定构建四个 modem 变体（`WIFI=mt76`、无风扇），
-每个变体 3 个包，镜像标签与本地构建一致；矩阵、权限和排错见
-[`CI.md`](CI.md)。
+GitHub Actions 构建四个 modem 变体（`WIFI=mt76`、无风扇），每个变体 2 个镜像
+包 + 3 个 kmods 资产（源、签名、公钥），共 20 个资产；每个变体用自己的临时
+密钥签名。镜像标签与本地构建一致；矩阵、权限和排错见 [`CI.md`](CI.md)。
 
 `scripts/make-sd-image.sh` 不会凭 `MODEM_MANAGER=` 参数给镜像命名，而是读
 `out/build-info.txt`：

@@ -35,7 +35,7 @@ make
 ```sh
 # Debian / Ubuntu
 sudo apt install build-essential git python3 perl rsync unzip gawk wget file \
-     libncurses-dev libssl-dev zlib1g-dev squashfs-tools \
+     libncurses-dev libssl-dev zlib1g-dev squashfs-tools openssl \
      device-tree-compiler u-boot-tools
 
 # Arch
@@ -53,6 +53,8 @@ make MODEM_MANAGER=5gmodem        # 换蜂窝栈：luci-app-5gmodem
 make MODEM_MANAGER=simple         # 换蜂窝栈：旧的 5g-up 脚本
 make PWM_FAN=1                    # 启用可选 PWM 风扇后再构建
 make MODEM_MANAGER=simple PWM_FAN=1   # 变量可以自由组合
+make ALL_KMODS=1                  # 额外编译全部 kmod，并打包签名后的 kmods 源
+make ALL_KMODS=1 SIGN_KEY=key.pem # 指定 APK 签名私钥（公钥自动导出并写进镜像）
 make -j8                          # 限制并行度
 make firmware                     # 只编固件（不打包 SD 镜像）
 make image                        # 用上次构建重新打整盘镜像 + 升级包
@@ -100,7 +102,8 @@ MT5700_SRC=/path/to/luci-app-mt5700 ./scripts/build.sh --modem=mt5700
 ```
 
 GitHub Actions 会用同一组变量并行构建四个 modem 变体（`WIFI=mt76`、无风扇），
-每个变体产出整盘镜像和 sysupgrade 两个包，见 [`docs/CI.md`](docs/CI.md)。
+每个变体产出整盘镜像和 sysupgrade 两个包，并各自构建、签名一套全量 kmods
+源，见 [`docs/CI.md`](docs/CI.md)。
 
 `QMODEM_FEED` / `FIVEGMODEM_FEED` 仍然认（分别等价于对应的 `MODEM_FEED`）。
 `make MODEM_MANAGER=simple` 完全不需要这些源：不装任何模组管理前端，只用
@@ -138,13 +141,20 @@ self-contained musl（`libc.a`/crt）完成最终静态链接；依赖里的 C/�
    `--prepare-only` 到此为止；
 7. 需要时准备变体声明的工具链（mt5700 的 `toolchain` 指令）；
 8. `make -j$JOBS` 编译；
-9. 重新写 stamp（`stage=build`），调用 `scripts/make-sd-image.sh` 生成
-   `out/nradio_c2000-max-SD_25.12-<标签>.img`；
-10. 打包 SD 升级包 `out/nradio_c2000-max-SD_25.12-<标签>-sysupgrade.tar`
+9. 若 `ALL_KMODS=1`，调用 `scripts/make-kmods.sh`：逐个签名 kmod 包、生成签名
+   索引，打包成 `out/nradio_c2000-max-kmods_25.12-<标签>-<kver>.tar.gz` 并附上
+   `.sig` 和公钥；
+10. 重新写 stamp（`stage=build`），调用 `scripts/make-sd-image.sh` 生成
+    `out/nradio_c2000-max-SD_25.12-<标签>.img`；
+11. 打包 SD 升级包 `out/nradio_c2000-max-SD_25.12-<标签>-sysupgrade.tar`
     （见 §4；`SYSUPGRADE=0` 跳过）。
 
+`ALL_KMODS=1` 会把 `CONFIG_ALL_KMODS=y` 写进 `.config`，让所有能在当前内核
+配置下编译的 kmod 都编出来（默认 `=m`，不会进镜像）。它默认关闭；CI 四个
+变体任务都启用，每个变体用自己的临时密钥签名自己的 kmods 源。
+
 首次构建需要联网下载源码与工具链，时间取决于机器（8 核约 40–90 分钟），
-空间约 25 GB。
+空间约 25 GB；`ALL_KMODS=1` 会多编约 1000 个 kmod 包，再准备 5–8 GB 空间。
 
 构建树路径含中文（例如本工作区的 `桌面/`）时，`pkgconf` 会把 `-I/-L` 里的
 非 ASCII 字节转义成反斜杠，导致 `erofs-utils` 等 host 工具配置失败。
@@ -187,6 +197,10 @@ make image
 | `out/nradio_c2000-max-SD_25.12-qmodem.img` | 默认变体**完整 SD 镜像**（约 63.5 MiB），`dd` 到整张卡 |
 | `out/nradio_c2000-max-SD_25.12-<标签>.img` | 其它变体镜像，标签由三个轴拼成 |
 | `out/nradio_c2000-max-SD_25.12-<标签>-sysupgrade.tar` | **SD 系统内升级包**（`sysupgrade` 用），首刷不能 `dd` 它 |
+| `out/nradio_c2000-max-kmods_25.12-<标签>-<kver>.tar.gz` | 全量 kmod 的签名 APK 源（仅 `ALL_KMODS=1`） |
+| `out/nradio_c2000-max-kmods_25.12-<标签>-<kver>.tar.gz.sig` | 上面 tar 包的分离签名（EC/SHA-256） |
+| `out/apk-signing-public-key.pem` | 本次构建的 APK 签名公钥（镜像里也有一份） |
+| `out/kmods-info.txt` | kmods 包的内核版本、包数、公钥指纹 |
 | `out/build-info.txt` | 上一次构建的变体、REF、`.config` 哈希（`make image` 用它命名并校验） |
 | `out/sd-kernel.itb` | p5 用的 kernel + DTB（FIT），可单独替换 |
 | `out/rootfs.squashfs` | p6 的只读根文件系统 |
@@ -206,11 +220,14 @@ make image
 
 仓库带一条 `.github/workflows/build-release.yml`：推送 `v*` 标签（或在 Actions
 页手动运行）会在 GitHub 上并行构建 **qmodem / mt5700 / 5gmodem / simple**
-四个 modem 变体，每个变体产出整盘镜像和 `-sysupgrade.tar` 两个包，
-全部挂到同一条 release，并生成合并的 `SHA256SUMS`。
+四个 modem 变体，每个变体产出整盘镜像、`-sysupgrade.tar` 和一套全量签名
+kmods 源（`ALL_KMODS=1`），共 20 个资产。全部挂到同一条 release，并生成合并的
+`SHA256SUMS`。
 
-第一版固定 `WIFI=mt76`、`PWM_FAN=0`；release 的创建、权限、资源和排错说明见
-[`docs/CI.md`](docs/CI.md)。
+每个变体在构建时各自生成一把临时 APK 签名密钥，生成后立即 `add-mask`，
+签名完成后立即删除；公钥写进该变体镜像的 `/etc/apk/keys/public-key.pem` 并随
+release 发布。密钥不跨 job 传递、不占用仓库 secret。release 的创建、权限、
+资源和排错说明见 [`docs/CI.md`](docs/CI.md)。
 
 ---
 
@@ -357,6 +374,7 @@ scripts/build.sh               构建流水线（轴解析 / 补丁回滚 / 校�
 scripts/reset-src.sh           把源码树恢复到 REF（离线，用 .c2000-pristine）
 scripts/mt5700-toolchain.sh    mt5700 Rust 后端的交叉工具链（rust-lld + target）
 scripts/make-sd-image.sh       固件 -> SD 镜像 + sysupgrade tar（读 build-info 命名与校验）
+scripts/make-kmods.sh          全量 kmod -> 签名 APK 源 + 分离签名（ALL_KMODS=1）
 scripts/make-sysupgrade.sh     固件产物 -> SD sysupgrade tar（pad / metadata / 校验）
 scripts/flash-sd.sh            写卡（带安全检查）
 src/c2000-growfs.c             首次启动把 p6 扩到卡尾的小工具（C，静态链接）

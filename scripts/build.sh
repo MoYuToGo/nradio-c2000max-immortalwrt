@@ -30,6 +30,9 @@
 #   ./scripts/build.sh --firmware-only          # stop after sysupgrade.itb
 #   SYSUPGRADE=0 ./scripts/build.sh             # skip the SD sysupgrade tar
 #   ./scripts/build.sh --with-pwmfan            # enable the optional fan
+#   ALL_KMODS=1 ./scripts/build.sh              # build every kernel module package
+#   SIGN_KEY=key.pem ./scripts/build.sh         # sign APK indexes with this key
+#   ALL_KMODS=1 SIGN_KEY=key.pem ./scripts/build.sh
 #   ./scripts/build.sh --list-variants
 #   JOBS=8 ./scripts/build.sh
 #   REF=<sha|branch> ./scripts/build.sh
@@ -48,6 +51,9 @@ FIRMWARE_ONLY=0
 PREPARE_ONLY=0
 NO_FETCH=0
 PWM_FAN=${PWM_FAN:-0}
+ALL_KMODS=${ALL_KMODS:-0}
+SIGN_KEY=${SIGN_KEY:-}
+VERSION=${VERSION:-25.12}
 
 # MODEM_MANAGER is the pre-axis name of MODEM; keep it working.
 MODEM=${MODEM:-}
@@ -72,6 +78,9 @@ Usage: scripts/build.sh [options]
   --modem-manager=<id>   alias for --modem
   --wifi=<id>         Wi-Fi driver stack (default: mt76)
   --with-pwmfan       enable the optional 4-pin PWM fan
+  --all-kmods         build every kernel module package (default: off)
+  --sign-key=<path>   APK signing key (EC PEM private key); the public half is
+                      derived and installed into the source tree
   --no-qmodem         deprecated alias for --modem=simple
   --prepare-only      resolve/verify variants and stop before compiling
   --firmware-only     stop after the sysupgrade.itb (no SD image)
@@ -84,6 +93,8 @@ Environment:
   SRC=/path/to/immortalwrt   pre-seeded source tree
   OUT=/path/to/out           output directory
   MODEM / WIFI               same as --modem / --wifi
+  ALL_KMODS=0|1              same as --all-kmods
+  SIGN_KEY=/path/key.pem     same as --sign-key
   REF=<sha|branch>           upstream revision (default: pinned 6.12 baseline)
   MODEM_FEED / WIFI_FEED     override a feed file, e.g. "src-link modem /path/repo"
   QMODEM_FEED / FIVEGMODEM_FEED
@@ -111,6 +122,10 @@ while [ $# -gt 0 ]; do
 		MODEM=simple
 		;;
 	--with-pwmfan|--pwmfan) PWM_FAN=1 ;;
+	--all-kmods|--with-all-kmods) ALL_KMODS=1 ;;
+	--sign-key=*) SIGN_KEY=${1#*=} ;;
+	--sign-key)
+		shift; [ $# -gt 0 ] || die "--sign-key needs a value"; SIGN_KEY=$1 ;;
 	--prepare-only) PREPARE_ONLY=1 ;;
 	--firmware-only) FIRMWARE_ONLY=1 ;;
 	--no-fetch) NO_FETCH=1 ;;
@@ -177,7 +192,7 @@ log "variant: modem=$MODEM wifi=$WIFI hw=${HW:-none} (label: $LABEL)"
 
 # ---------------------------------------------------------------- dependencies
 missing=""
-for c in git make gcc g++ python3 rsync unzip gawk wget tar perl; do
+for c in git make gcc g++ python3 rsync unzip gawk wget tar perl openssl; do
 	command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
 done
 [ -n "$missing" ] && die "missing host tools:$missing
@@ -192,6 +207,16 @@ if [ "$FIRMWARE_ONLY" = 0 ] && [ "$PREPARE_ONLY" = 0 ]; then
 fi
 
 mkdir -p "$OUT"
+
+# A relative SIGN_KEY is relative to the repository root; the build cd's into
+# $SRC below, so resolve it while the caller's intent is still unambiguous.
+case "$SIGN_KEY" in
+''|/*) ;;
+*) SIGN_KEY=$REPO_DIR/$SIGN_KEY ;;
+esac
+if [ -n "$SIGN_KEY" ] && [ ! -f "$SIGN_KEY" ]; then
+	die "signing key not found: $SIGN_KEY"
+fi
 
 # ------------------------------------------------------------------ source tree
 tarball_fallback() {
@@ -243,6 +268,43 @@ elif [ ! -d "$SRC" ]; then
 fi
 
 cd "$SRC"
+
+# ---------------------------------------------------------------- APK signing
+# OpenWrt signs the APK package indexes with $TOPDIR/private-key.pem and embeds
+# $TOPDIR/public-key.pem into the image (package/base-files).  Installing a key
+# here therefore does two things at once: the kmods feed is signed with it, and
+# every image built from this tree trusts it.
+key_fingerprint() {
+	[ -s "$SRC/public-key.pem" ] || return 0
+	openssl pkey -pubin -in "$SRC/public-key.pem" -outform DER 2>/dev/null | \
+		sha256sum | cut -d' ' -f1
+}
+
+if [ -n "$SIGN_KEY" ]; then
+	log "installing APK signing key: $SIGN_KEY"
+	tmp_pub="$OUT/.signing-public.pem"
+	openssl pkey -in "$SIGN_KEY" -pubout -out "$tmp_pub" 2>/dev/null || \
+		die "not a usable EC/APK signing key: $SIGN_KEY"
+	if [ -s "$SRC/public-key.pem" ] && ! cmp -s "$tmp_pub" "$SRC/public-key.pem"; then
+		# base-files copies the public key into /etc/apk/keys at package build
+		# time; its stamp does not depend on the key file, so force a rebuild
+		# instead of shipping an image that trusts the previous key.
+		warn "signing key changed; forcing base-files to rebuild"
+		rm -rf "$SRC"/build_dir/target-*/base-files-* 2>/dev/null || true
+		rm -f "$SRC"/staging_dir/target-*/stamp/.base-files_installed* 2>/dev/null || true
+	fi
+	if [ ! -f "$SRC/private-key.pem" ] || ! cmp -s "$SIGN_KEY" "$SRC/private-key.pem"; then
+		cp "$SIGN_KEY" "$SRC/private-key.pem"
+	fi
+	cp "$tmp_pub" "$SRC/public-key.pem"
+	chmod 600 "$SRC/private-key.pem"
+	rm -f "$tmp_pub"
+fi
+
+KEY_FP=$(key_fingerprint)
+if [ -n "$KEY_FP" ]; then
+	log "APK signing key fingerprint: $KEY_FP"
+fi
 
 # ------------------------------------------------------------------------ feeds
 # A .feed file holds directives, one per line:
@@ -652,6 +714,18 @@ for sel in $SELECTED; do
 	id=${sel#*:}
 	cat "$(variant_config "$axis" "$id")" >> .config
 done
+# 3. optional: select every kernel module package.  ALL_KMODS makes each kmod
+#    default to =m; the image still installs only the packages it lists, so this
+#    grows the package set (and the kmods feed) but not the image.
+if [ "$ALL_KMODS" = 1 ]; then
+	log "enabling every kernel module package (CONFIG_ALL_KMODS)"
+	# configs/config is a full config: it lists most kmods as "not set", and an
+	# explicit n wins over the ALL_KMODS default m.  Drop those negative kmod
+	# lines (including the ones generated for non-selected variants) so
+	# defconfig can select every buildable module.
+	sed -i '/^# CONFIG_PACKAGE_kmod-.* is not set$/d; /^CONFIG_PACKAGE_kmod-.*=n$/d' .config
+	printf 'CONFIG_ALL_KMODS=y\n' >> .config
+fi
 make -s defconfig >/dev/null
 
 # ------------------------------------------------------------------- verify
@@ -687,6 +761,12 @@ verify_config() {
 log "verifying package selection"
 verify_config
 
+if [ "$ALL_KMODS" = 1 ]; then
+	grep -Fqx 'CONFIG_ALL_KMODS=y' .config || \
+		die "CONFIG_ALL_KMODS=y did not survive defconfig"
+	log "kernel module packages selected: $(grep -c '^CONFIG_PACKAGE_kmod-.*=[my]$' .config)"
+fi
+
 # --------------------------------------------------------------------- stamp
 # stage=prepare means "the tree is configured but nothing was compiled yet";
 # scripts/make-sd-image.sh refuses to pack an image from such a tree, because
@@ -701,6 +781,8 @@ stamp() { # stage
 		printf 'hw=%s\n' "${HW:-}"
 		printf 'ref=%s\n' "$REF"
 		printf 'src=%s\n' "$SRC"
+		printf 'all_kmods=%s\n' "$ALL_KMODS"
+		printf 'sign_key_fingerprint=%s\n' "$(key_fingerprint)"
 		printf 'config_sha256=%s\n' "$(sha256sum .config | cut -d' ' -f1)"
 		printf 'time=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	} > "$OUT/build-info.txt"
@@ -764,13 +846,24 @@ ls -l "$FW"/*nradio_c2000-max*
 
 stamp build
 
+if [ "$ALL_KMODS" = 1 ]; then
+	sign_key="$SRC/private-key.pem"
+	sign_pub="$SRC/public-key.pem"
+	[ -s "$sign_key" ] || \
+		die "ALL_KMODS=1 but no APK signing key in $SRC (pass SIGN_KEY=...)"
+	[ -s "$sign_pub" ] || die "ALL_KMODS=1 but $SRC/public-key.pem is missing"
+	SRC="$SRC" OUT="$OUT" LABEL="$LABEL" VERSION="$VERSION" \
+		SIGN_KEY="$sign_key" SIGN_PUB="$sign_pub" \
+		"$REPO_DIR/scripts/make-kmods.sh"
+fi
+
 if [ "$FIRMWARE_ONLY" = 1 ]; then
 	log "firmware build done: $SRC/$FW"
 	exit 0
 fi
 
 # --------------------------------------------------------------------- SD image
-IMG_NAME=${IMG_NAME:-nradio_c2000-max-SD_25.12-$LABEL.img}
+IMG_NAME=${IMG_NAME:-nradio_c2000-max-SD_$VERSION-$LABEL.img}
 SYSUPGRADE=${SYSUPGRADE:-1}
 SRC="$SRC" OUT="$OUT" MODEM="$MODEM" WIFI="$WIFI" LABEL="$LABEL" IMG_NAME="$IMG_NAME" \
 	SYSUPGRADE="$SYSUPGRADE" "$REPO_DIR/scripts/make-sd-image.sh"
@@ -778,4 +871,9 @@ SRC="$SRC" OUT="$OUT" MODEM="$MODEM" WIFI="$WIFI" LABEL="$LABEL" IMG_NAME="$IMG_
 if [ "$SYSUPGRADE" != 0 ]; then
 	log "SD sysupgrade package(s):"
 	ls -l "$OUT"/*sysupgrade.tar 2>/dev/null || log "  (none)"
+fi
+
+if [ "$ALL_KMODS" = 1 ]; then
+	log "signed kernel module feed(s):"
+	ls -l "$OUT"/*kmods*.tar.gz* 2>/dev/null || log "  (none)"
 fi
