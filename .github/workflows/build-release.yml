@@ -7,6 +7,11 @@
 # variant's image and kmods feed, and deletes it right after signing.  There is
 # no key shared between jobs and no signing secret in the repository.
 #
+# All actions here declare Node.js 24: actions/checkout@v7 and
+# actions/upload-artifact@v7.  Do not downgrade to v4 (Node.js 20, which the
+# runner has to force onto Node.js 24 and reports as a deprecation warning);
+# upload-artifact@v5 still declares node20, so v6 is the first usable major.
+#
 # Assets per run (20):
 #
 #   4 x nradio_c2000-max-SD_25.12-<label>.img
@@ -82,7 +87,7 @@ jobs:
       publish: ${{ steps.meta.outputs.publish }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -291,7 +296,7 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -475,7 +480,7 @@ jobs:
       - name: Upload build log
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log-${{ matrix.modem }}
           path: build-${{ matrix.modem }}.log
