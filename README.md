@@ -393,9 +393,8 @@ overlay/wifi/<id>/             Wi-Fi 栈叠加（mt76 的 /etc/config/wireless�
 patches/                       板级补丁：设备注册、board.d、platform.sh
 patches/<轴>/<id>/             变体补丁（hw/pwmfan 的风扇 DTS、modem/<id> 的切卡补丁）
 kconf/<轴>/<id>.config         变体需要的目标内核 config 片段（尚未使用）
-sd/gpt-prefix.bin              厂商 GPT 前 34 扇区（打包器据此生成 3 分区表）
 sd/sd-kernel.its.in            kernel FIT 模板
-sd/pack-sd-image.py            镜像打包脚本
+sd/pack-sd-image.py            镜像打包脚本（生成保护性 MBR + 3 分区 GPT）
 scripts/build.sh               构建流水线（轴解析 / 补丁回滚 / 校验 / 编译）
 scripts/reset-src.sh           把源码树恢复到 REF（离线，用 .c2000-pristine）
 scripts/mt5700-toolchain.sh    mt5700 Rust 后端的交叉工具链（rust-lld + target）

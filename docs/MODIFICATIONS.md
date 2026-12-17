@@ -201,8 +201,10 @@ patch/WM 固件全部正常。
 | p2 kernel | 2048 | 默认 32 MiB（`KERNEL_PARTITION_SIZE` 可改固定值或动态值） | kernel-only FIT（约 14 MB） |
 | p3 rootfs | 随 kernel 分区大小变化（默认 67584） | 200 MiB（镜像最小值，首启扩到卡尾） | squashfs + f2fs 覆盖层 |
 
-`sd/gpt-prefix.bin` 仍是厂商 6 分区前缀；`sd/pack-sd-image.py` 从中取
-`u-boot-env`/`kernel`/`rootfs` 的名称、type GUID 和 partition GUID，重写成上面的 3 分区表并重算 CRC。
+`sd/pack-sd-image.py` 直接生成保护性 MBR 与 GPT（头 + 分区表），不再读取预先做好的
+GPT 二进制文件。3 个分区的名称、type GUID、partition GUID 和磁盘 GUID 沿用厂商布局，
+作为常量写在脚本里；CRC 每次打包重算。分区条目为
+`u-boot-env`/`kernel`/`rootfs`，与上表一致。
 `u-boot-env` 的数据全零，但条目不能删：SPI U-Boot 读完 `kernel` FIT 后会按内置 DTB 的
 `u-boot,mmc-env-partition` 查找它。默认布局已去掉 `factory`（p3），因此不能直接换用
 0305/xshark/Mwrt 等依赖 SD p3 的第三方内核；需要这种兼容性时要另做保留 `factory` 的六分区版本。

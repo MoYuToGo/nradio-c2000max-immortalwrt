@@ -200,7 +200,6 @@ log "rootfs: squashfs ${SQ} bytes, overlay from +${OFF} created on first boot"
 # ------------------------------------------------------------- 6. pack the card
 log "packing SD image"
 python3 "$REPO_DIR/sd/pack-sd-image.py" \
-	--gpt-source "$REPO_DIR/sd/gpt-prefix.bin" \
 	--kernel "$OUT/sd-kernel.itb" \
 	--squashfs "$OUT/rootfs.squashfs" \
 	--kernel-partition-size "$KERNEL_PARTITION_SIZE" \
