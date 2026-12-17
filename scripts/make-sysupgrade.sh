@@ -35,8 +35,12 @@ fi
 BOARD_DIR=nradio_c2000-max
 BOARD=nradio,c2000-max
 TAR_DIR=sysupgrade-nradio_c2000-max
-# Must match the GPT layout in sd/pack-sd-image.py.
-KERNEL_SIZE=$(( 32 * 1024 * 1024 ))
+# Must match the GPT layout in sd/pack-sd-image.py.  The kernel partition may
+# have been sized dynamically when the image was packed; use the size recorded
+# by the last make-sd-image.sh run so this check matches the GPT on the card.
+# (The device validates against its actual kernel partition in platform.sh.)
+KERNEL_PARTITION_BYTES=$(( 32 * 1024 * 1024 ))
+KERNEL_PARTITION_SIZE_FILE=$OUT/kernel-partition-size
 ROOTFS_SIZE=$(( 409600 * 512 ))
 MIN_OVERLAY=$(( 8 * 1024 * 1024 ))
 
@@ -52,6 +56,21 @@ pick() { # pick <env-override> <built-tool> <system-tool>
 
 [ -d "$SRC" ] || die "no firmware build at $SRC (run scripts/build.sh first)"
 [ -d "$OUT" ] || die "no output directory at $OUT"
+if [ -f "$KERNEL_PARTITION_SIZE_FILE" ]; then
+	KERNEL_PARTITION_BYTES=$(sed -n '1p' "$KERNEL_PARTITION_SIZE_FILE")
+	case "$KERNEL_PARTITION_BYTES" in
+	''|*[!0-9]*) die "bad kernel partition size in $KERNEL_PARTITION_SIZE_FILE" ;;
+	esac
+elif [ -f "$BUILD_INFO" ]; then
+	configured=$(sed -n 's/^kernel_partition_size_spec=//p' "$BUILD_INFO" | head -n1)
+	case "$configured" in
+	''|32M) ;;
+	*)
+		die "missing $KERNEL_PARTITION_SIZE_FILE for kernel_partition_size_spec=$configured
+  run 'make image' first so the actual kernel partition size is recorded"
+		;;
+	esac
+fi
 [ -f "$OUT/sd-kernel.itb" ] || die "missing $OUT/sd-kernel.itb (run 'make image' first)"
 [ -f "$OUT/rootfs.squashfs" ] || die "missing $OUT/rootfs.squashfs (run 'make image' first)"
 [ -f "$SRC/scripts/sysupgrade-tar.sh" ] || die "no sysupgrade-tar.sh in $SRC"
@@ -141,7 +160,7 @@ member_size() {
 KSIZE=$(member_size kernel)
 RSIZE=$(member_size root)
 [ -n "$KSIZE" ] && [ -n "$RSIZE" ] || die "cannot read the member sizes of $TAR"
-[ "$KSIZE" -le "$KERNEL_SIZE" ] || die "kernel ($KSIZE bytes) does not fit in the kernel partition ($KERNEL_SIZE bytes)"
+[ "$KSIZE" -le "$KERNEL_PARTITION_BYTES" ] || die "kernel ($KSIZE bytes) does not fit in the kernel partition ($KERNEL_PARTITION_BYTES bytes)"
 [ "$RSIZE" = "$PAD" ] || die "root member is $RSIZE bytes, expected the padded $PAD"
 [ "$RSIZE" -le $((ROOTFS_SIZE - MIN_OVERLAY)) ] || \
 	die "rootfs ($RSIZE bytes) leaves no room for the overlay in rootfs ($ROOTFS_SIZE bytes)"
@@ -163,6 +182,6 @@ SUM_FILES="$SUM_FILES $(basename "$TAR")"
 (cd "$OUT" && sha256sum $SUM_FILES > SHA256SUMS) || die "could not write $OUT/SHA256SUMS"
 
 log "sysupgrade package: $TAR"
-log "  kernel $KSIZE bytes, root $RSIZE bytes (overlay at $PAD), package $(stat -c %s "$TAR") bytes"
+log "  kernel $KSIZE bytes (partition $KERNEL_PARTITION_BYTES bytes), root $RSIZE bytes (overlay at $PAD), package $(stat -c %s "$TAR") bytes"
 log "  board $BOARD, variant $LABEL, revision $REV_SHORT"
 log "  sha256 $(sha256sum "$TAR" | cut -d' ' -f1)"

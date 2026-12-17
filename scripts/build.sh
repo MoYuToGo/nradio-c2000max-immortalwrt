@@ -33,6 +33,8 @@
 #   ALL_KMODS=1 ./scripts/build.sh              # build every kernel module package
 #   SIGN_KEY=key.pem ./scripts/build.sh         # sign APK indexes with this key
 #   ALL_KMODS=1 SIGN_KEY=key.pem ./scripts/build.sh
+#   ./scripts/build.sh --kernel-partition-size=dynamic      # minimal kernel partition
+#   ./scripts/build.sh --kernel-partition-size=dynamic+8M   # minimal + 8 MiB headroom
 #   ./scripts/build.sh --list-variants
 #   JOBS=8 ./scripts/build.sh
 #   REF=<sha|branch> ./scripts/build.sh
@@ -53,6 +55,7 @@ NO_FETCH=0
 PWM_FAN=${PWM_FAN:-0}
 ALL_KMODS=${ALL_KMODS:-0}
 SIGN_KEY=${SIGN_KEY:-}
+KERNEL_PARTITION_SIZE=${KERNEL_PARTITION_SIZE:-32M}
 VERSION=${VERSION:-25.12}
 
 # MODEM_MANAGER is the pre-axis name of MODEM; keep it working.
@@ -81,6 +84,14 @@ Usage: scripts/build.sh [options]
   --all-kmods         build every kernel module package (default: off)
   --sign-key=<path>   APK signing key (EC PEM private key); the public half is
                       derived and installed into the source tree
+  --kernel-partition-size=<spec>
+                      kernel partition size: a fixed size such as 32M (the
+                      default), dynamic (exactly the built kernel FIT), or
+                      dynamic+<size> (FIT plus a margin, e.g. dynamic+8M).
+                      Dynamic sizes minimize the SD image, but leave little or
+                      no room for a later, larger kernel; the image's kernel
+                      partition is fixed once written, so sysupgrade can fail
+                      to fit a future kernel in such a card.
   --no-qmodem         deprecated alias for --modem=simple
   --prepare-only      resolve/verify variants and stop before compiling
   --firmware-only     stop after the sysupgrade.itb (no SD image)
@@ -95,6 +106,8 @@ Environment:
   MODEM / WIFI               same as --modem / --wifi
   ALL_KMODS=0|1              same as --all-kmods
   SIGN_KEY=/path/key.pem     same as --sign-key
+  KERNEL_PARTITION_SIZE=<spec>
+                             same as --kernel-partition-size
   REF=<sha|branch>           upstream revision (default: pinned 6.12 baseline)
   MODEM_FEED / WIFI_FEED     override a feed file, e.g. "src-link modem /path/repo"
   QMODEM_FEED / FIVEGMODEM_FEED
@@ -106,6 +119,35 @@ Variant files (see configs/variants/*/*.config):
   <id>.config  .config fragment          <id>.feed  feed / package / toolchain rules
 EOF
 	exit 0
+}
+
+valid_size_spec() {
+	case "$1" in
+	''|*[!0-9KkMmGg]*) return 1 ;;
+	*[KkMmGg])
+		number=${1%?}
+		[ -n "$number" ] || return 1
+		case "$number" in *[!0-9]*) return 1 ;; esac
+		;;
+	*)
+		case "$1" in *[!0-9]*) return 1 ;; esac
+		;;
+	esac
+	return 0
+}
+
+validate_kernel_partition_size() {
+	case "$1" in
+	dynamic) return 0 ;;
+	dynamic+*)
+		valid_size_spec "${1#dynamic+}" || return 1
+		;;
+	*)
+		valid_size_spec "$1" || return 1
+		case "$1" in *[1-9]*) ;; *) return 1 ;; esac
+		;;
+	esac
+	return 0
 }
 
 while [ $# -gt 0 ]; do
@@ -126,6 +168,9 @@ while [ $# -gt 0 ]; do
 	--sign-key=*) SIGN_KEY=${1#*=} ;;
 	--sign-key)
 		shift; [ $# -gt 0 ] || die "--sign-key needs a value"; SIGN_KEY=$1 ;;
+	--kernel-partition-size=*) KERNEL_PARTITION_SIZE=${1#*=} ;;
+	--kernel-partition-size)
+		shift; [ $# -gt 0 ] || die "--kernel-partition-size needs a value"; KERNEL_PARTITION_SIZE=$1 ;;
 	--prepare-only) PREPARE_ONLY=1 ;;
 	--firmware-only) FIRMWARE_ONLY=1 ;;
 	--no-fetch) NO_FETCH=1 ;;
@@ -137,6 +182,9 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
+
+validate_kernel_partition_size "$KERNEL_PARTITION_SIZE" || die "invalid --kernel-partition-size '$KERNEL_PARTITION_SIZE'
+  use a size such as 32M, dynamic, or dynamic+8M (K/M/G suffixes are 1024-based)"
 
 # --------------------------------------------------------------- variant model
 axis_ids() { # axis -> ids (one per line)
@@ -782,6 +830,7 @@ stamp() { # stage
 		printf 'ref=%s\n' "$REF"
 		printf 'src=%s\n' "$SRC"
 		printf 'all_kmods=%s\n' "$ALL_KMODS"
+		printf 'kernel_partition_size_spec=%s\n' "$KERNEL_PARTITION_SIZE"
 		printf 'sign_key_fingerprint=%s\n' "$(key_fingerprint)"
 		printf 'config_sha256=%s\n' "$(sha256sum .config | cut -d' ' -f1)"
 		printf 'time=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -866,7 +915,8 @@ fi
 IMG_NAME=${IMG_NAME:-nradio_c2000-max-SD_$VERSION-$LABEL.img}
 SYSUPGRADE=${SYSUPGRADE:-1}
 SRC="$SRC" OUT="$OUT" MODEM="$MODEM" WIFI="$WIFI" LABEL="$LABEL" IMG_NAME="$IMG_NAME" \
-	SYSUPGRADE="$SYSUPGRADE" "$REPO_DIR/scripts/make-sd-image.sh"
+	KERNEL_PARTITION_SIZE="$KERNEL_PARTITION_SIZE" SYSUPGRADE="$SYSUPGRADE" \
+	"$REPO_DIR/scripts/make-sd-image.sh"
 
 if [ "$SYSUPGRADE" != 0 ]; then
 	log "SD sysupgrade package(s):"

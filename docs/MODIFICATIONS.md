@@ -198,8 +198,8 @@ patch/WM 固件全部正常。
 | 分区 | 起始 LBA | 大小 | 内容 |
 |---|---|---|---|
 | p1 u-boot-env | 1024 | 512 KiB | 全零（SPI U-Boot 按名查找，条目必需） |
-| p2 kernel | 2048 | 32 MiB | kernel-only FIT（约 14 MB） |
-| p3 rootfs | 67584 | 200 MiB（镜像最小值，首启扩到卡尾） | squashfs + f2fs 覆盖层 |
+| p2 kernel | 2048 | 默认 32 MiB（`KERNEL_PARTITION_SIZE` 可改固定值或动态值） | kernel-only FIT（约 14 MB） |
+| p3 rootfs | 随 kernel 分区大小变化（默认 67584） | 200 MiB（镜像最小值，首启扩到卡尾） | squashfs + f2fs 覆盖层 |
 
 `sd/gpt-prefix.bin` 仍是厂商 6 分区前缀；`sd/pack-sd-image.py` 从中取
 `u-boot-env`/`kernel`/`rootfs` 的名称、type GUID 和 partition GUID，重写成上面的 3 分区表并重算 CRC。
@@ -209,13 +209,17 @@ patch/WM 固件全部正常。
 
 kernel 分区的 FIT 只包含 **kernel + SD DTB**，不带 initrd：内核按
 `root=PARTLABEL=rootfs` 直接挂 rootfs 分区的 squashfs。当前 FIT 为 14,077,384 B；
-32 MiB 是未来内核/initramfs 与 sysupgrade 的余量（最小可缩到 14 MiB，镜像约 36 MiB，
-但后续内核变大时 `sysupgrade` 会装不下，默认保留 32 MiB）。
+默认 32 MiB 是未来内核/initramfs 与 sysupgrade 的余量。构建参数
+`KERNEL_PARTITION_SIZE`（脚本 `--kernel-partition-size`）支持固定大小（如 `32M`）、
+`dynamic`（按 FIT 大小向上取 512 B 扇区，精确装下）和 `dynamic+8M`（再加 8 MiB）。
+动态值最小化镜像（当前 `dynamic` 约 35.4 MiB、`dynamic+8M` 约 43.4 MiB，默认 54.0 MiB），
+但卡上 GPT 在首次写卡时就固定，后续内核大于该分区时 `sysupgrade` 会失败、只能整盘重写，
+因此默认仍保留 32 MiB。
 
 rootfs 内部：
 
 - squashfs 在偏移 0；镜像**只写到 squashfs 末尾**（`align64k(bytes_used)`，
-  约 54 MiB），rootfs 尾部不在镜像里；
+  默认约 54 MiB，动态裁剪后更小），rootfs 尾部不在镜像里；
 - f2fs（label `rootfs_data`）在 `align64k(squashfs 大小)` 处，填满剩余空间。
   它**不预置在镜像里**：容量取决于卡，libfstools 在首次启动时用
   `block_volume_format()` 的 FS_NONE 分支把 rootfs 尾部整段格式化出来；
@@ -266,11 +270,14 @@ SD 和 NAND 两个版本**共用同一个板名** `nradio,c2000-max`，但升级
 
 升级包由 `scripts/make-sysupgrade.sh` 生成（`make image` / `make sysupgrade`），
 用上游 `$SRC/scripts/sysupgrade-tar.sh` 保证 root 成员的 1 KiB 填充语义，再追加
-`fwtool` metadata 并回读 `cmp` 校验，最后进 `out/SHA256SUMS`。
+`fwtool` metadata 并回读 `cmp` 校验，最后进 `out/SHA256SUMS`。SD 的 GPT 不随
+`sysupgrade` 改写，设备端 `nradio_sd_tar_ok()` 校验的是卡上实际 kernel 分区大小；
+构建端 `make-sysupgrade.sh` 使用上一次打包写入的 `out/kernel-partition-size`
+做同样的检查（缺省回退 32 MiB），避免动态裁剪后的镜像被打出装不下的升级包。
 
 ### 4.2 首次启动扩容（rootfs 占满整卡）
 
-`dd` 任何容量的卡都用同一份约 54 MiB 的镜像（只写到 squashfs 末尾）。
+`dd` 任何容量的卡都用同一份默认约 54 MiB（`dynamic` 时更小）的镜像（只写到 squashfs 末尾）。
 让 overlay 吃到整张卡的是三个既有机制的组合，没有改内核、没有改 fstools：
 
 | 步骤 | 位置 | 做什么 |
@@ -283,7 +290,7 @@ SD 和 NAND 两个版本**共用同一个板名** `nradio,c2000-max`，但升级
 安全性质：
 
 - **只扩容、不缩小**：`last_lba` 已经不小于 `卡扇区数 − 34` 时直接返回。当前
-  GPT 把 rootfs 的结尾写在 LBA 479231，而镜像只覆盖到 squashfs 末尾（约 54 MiB）；
+  默认 32M 布局下 GPT 把 rootfs 的结尾写在 LBA 479231，而镜像只覆盖到 squashfs 末尾（约 54 MiB）；
   这种“表比盘大”的现状原样保留，由 `c2000-growfs` 处理。
 - **只动最后一个分区**：要求 GPT 名恰好是 `rootfs`，且没有起始 LBA
   更大的分区；GPT 头/表 CRC 不对、运行中的根分区不是它时拒绝执行。

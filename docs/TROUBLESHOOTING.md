@@ -62,7 +62,7 @@ SD DTB 必须带 `clk_ignore_unused`，且 PCIe 节点必须是 5 个时钟。
 检查 `dmesg | grep -c SDES` 应为 0。
 
 **overlay 只有 177 MB，SD 卡空间没用满**
-镜像只写到 squashfs 末尾（约 54 MiB），GPT 里的 rootfs 仍是 200 MiB（构建时不知道
+镜像只写到 squashfs 末尾（默认约 54 MiB，`dynamic` 时更小），GPT 里的 rootfs 仍是 200 MiB（构建时不知道
 卡容量）；首次启动应把 rootfs 扩到卡尾，并在整卡上新建 f2fs：
 
 ```sh
@@ -99,6 +99,11 @@ squashfs 必须用 `-comp xz -b 262144 -no-xattrs -all-root` 生成。
   （`forceable=0`，`sysupgrade -F` 也不放行）；
 - tar 缺 `CONTROL`/`kernel`/`root` 成员，或 root 不是 64 KiB 对齐
   （旧脚本/手工打的包），同样 74。
+
+**`kernel (... bytes) does not fit in p5 (...)`**
+整盘镜像的 kernel 分区大小在首次写卡时就固定在 GPT 里，`sysupgrade` 不改 GPT。
+如果当时用 `KERNEL_PARTITION_SIZE=dynamic` 做了极限裁剪，后续内核变大就可能装不下。
+用默认 32M 或 `dynamic+8M` 等带余量的配置重新整盘写卡；只改升级包没有用。
 
 **升级后配置丢失 / overlay 没接上**
 rootfs 没按 `align64k(bytes_used)` 补齐，或者用了旧脚本打的包。重新

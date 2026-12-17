@@ -55,6 +55,8 @@ make PWM_FAN=1                    # 启用可选 PWM 风扇后再构建
 make MODEM_MANAGER=simple PWM_FAN=1   # 变量可以自由组合
 make ALL_KMODS=1                  # 额外编译全部 kmod，并打包签名后的 kmods 源
 make ALL_KMODS=1 SIGN_KEY=key.pem # 指定 APK 签名私钥（公钥自动导出并写进镜像）
+make KERNEL_PARTITION_SIZE=dynamic   # kernel 分区按 FIT 大小动态裁剪（最小镜像）
+make KERNEL_PARTITION_SIZE=dynamic+8M # 动态大小再加 8 MiB sysupgrade 余量
 make -j8                          # 限制并行度
 make firmware                     # 只编固件（不打包 SD 镜像）
 make image                        # 用上次构建重新打整盘镜像 + 升级包
@@ -63,7 +65,20 @@ make image SYSUPGRADE=0           # 只打整盘镜像，跳过升级包
 make prepare MODEM_MANAGER=mt5700 # 只解析/校验变体，不编译（换方案时先跑它）
 JOBS=8 ./scripts/build.sh
 ./scripts/build.sh --modem=mt5700 --wifi=mt76 --with-pwmfan
+./scripts/build.sh --kernel-partition-size=dynamic+8M
 ```
+
+SD 镜像的 kernel 分区默认 **32 MiB**。`KERNEL_PARTITION_SIZE`（脚本里是
+`--kernel-partition-size`）可以写固定大小（如 `32M`，K/M/G 均按 1024 进制），
+或写 `dynamic`：按本次编译出的 `out/sd-kernel.itb`（kernel + DTB 的 FIT）大小
+向上取 512 B 扇区，**只装下当前内核**；`dynamic+8M` 则在动态大小上再留 8 MiB。
+kernel 分区变小，后面的 rootfs 起始位置随之前移，整盘镜像也随之变小：当前构建
+`dynamic` 约 35.4 MiB、`dynamic+8M` 约 43.4 MiB（默认 32M 时 54.0 MiB）。
+代价是卡上的 GPT 在首次写卡后就固定了，动态裁剪只按**打包当时**的 FIT 留空间：
+以后新内核变大，设备上的 kernel 分区就可能装不下，`sysupgrade` 会被设备端
+`platform.sh` 拒绝，只能整盘重写。需要长期 `sysupgrade` 的卡请保留默认 32 MiB
+或 `dynamic+8M` 这类余量；这是“极限裁剪”的固有代价，详见 §4 与 §7。
+
 
 变体**只用变量指定**：Makefile 里没有 `make mt5700` / `make with-pwmfan` 这类
 按变体命名的目标（它们已删除）。`MODEM=` 也不再是 make 变量——传了会直接报错并
@@ -187,6 +202,9 @@ make image
 
 `make image` 同时产出整盘镜像和 `...-sysupgrade.tar`；只想要升级包时用
 `make sysupgrade`，只想要整盘镜像时用 `make image SYSUPGRADE=0`。
+重打包时也可以临时覆盖 kernel 分区大小，例如
+`make image KERNEL_PARTITION_SIZE=dynamic`；不传时沿用 `out/build-info.txt`
+里上一次构建记录的值（旧构建没有该字段时按 32M）。
 
 ---
 
@@ -201,7 +219,8 @@ make image
 | `out/nradio_c2000-max-kmods_25.12-<标签>-<kver>.tar.gz.sig` | 上面 tar 包的分离签名（EC/SHA-256） |
 | `out/apk-signing-public-key.pem` | 本次构建的 APK 签名公钥（镜像里也有一份） |
 | `out/kmods-info.txt` | kmods 包的内核版本、包数、公钥指纹 |
-| `out/build-info.txt` | 上一次构建的变体、REF、`.config` 哈希（`make image` 用它命名并校验） |
+| `out/build-info.txt` | 上一次构建的变体、REF、`.config` 哈希、kernel 分区大小设定（`make image` 用它命名并校验） |
+| `out/kernel-partition-size` | 上一次整盘打包实际写入 GPT 的 kernel 分区字节数（`make sysupgrade` 用它校验） |
 | `out/sd-kernel.itb` | kernel 分区用的 kernel + DTB（FIT），可单独替换 |
 | `out/rootfs.squashfs` | rootfs 分区的只读根文件系统 |
 | `out/SHA256SUMS` | 当前镜像的校验和 |
@@ -259,7 +278,7 @@ sudo dd if=out/nradio_c2000-max-SD_25.12-mt5700.img of=/dev/sdX bs=4M conv=fsync
 sync
 ```
 
-镜像约 54 MiB：只写到 squashfs 末尾（也就是 overlay 的起点），卡再大也只写这一份；
+镜像默认约 54 MiB（`KERNEL_PARTITION_SIZE=dynamic` 时更小）：只写到 squashfs 末尾（也就是 overlay 的起点），卡再大也只写这一份；
 **不要**再手工 `sgdisk -e` 或扩分区。首次启动时 `/usr/sbin/c2000-growfs`
 会把 rootfs 扩到卡尾、修正主/备 GPT、清掉 overlay 位置上的旧数据，libfstools
 接着在整张卡上创建 f2fs overlay（见 §7）。
@@ -296,6 +315,13 @@ sysupgrade-nradio_c2000-max/
 `root` 会被 `truncate` 到 `align64k(squashfs bytes_used)`：fstools 的 `rootdisk`
 按超级块算 overlay 起点，`emmc_upgrade_tar` 按 tar 成员长度算，两者必须一致，
 否则会出现“升级成功但配置没了”。
+
+**kernel 分区大小在首次写卡时固定在 GPT 里，`sysupgrade` 不会改 GPT。**
+设备端按卡上实际的 kernel 分区校验升级包；构建端 `make sysupgrade` 按上一次
+整盘打包记录的 `out/kernel-partition-size` 做同样的校验。因此用
+`KERNEL_PARTITION_SIZE=dynamic` 打出的卡只保证“当前内核装得下”，以后内核
+变大时 `sysupgrade` 会报 `kernel ... does not fit`，必须整盘重写；需要长期
+升级的卡请用默认 32 MiB 或 `dynamic+8M` 等带余量的配置。
 
 ### 在路由器上
 
@@ -394,8 +420,8 @@ docs/CI.md                     GitHub Actions 构建/发布说明（矩阵、权
 | 分区 | 起始 LBA | 大小 | 内容 |
 |---|---|---|---|
 | p1 u-boot-env | 1024 | 512 KiB | 全零（SPI U-Boot 按名查找，条目必需） |
-| p2 kernel | 2048 | 32 MiB | FIT：kernel + SD DTB |
-| p3 rootfs | 67584 | 200 MiB（镜像里的最小值，首次启动扩到卡尾） | squashfs + f2fs 覆盖层 |
+| p2 kernel | 2048 | 默认 32 MiB（`KERNEL_PARTITION_SIZE` 可改为固定值或动态值） | FIT：kernel + SD DTB |
+| p3 rootfs | 随 kernel 分区大小变化（默认 67584） | 200 MiB（镜像里的最小值，首次启动扩到卡尾） | squashfs + f2fs 覆盖层 |
 
 默认布局已去掉 `factory`（p3），因此不能直接换用 0305/xshark/Mwrt 等依赖 SD p3 的第三方内核；
 需要这种兼容性时要另做保留 `factory` 的六分区版本。
@@ -413,14 +439,14 @@ rootfs 内部：squashfs 在偏移 0，f2fs（label `rootfs_data`）在 `align64
 2. `80_mount_root` → libfstools 的 `rootdisk` 在 rootfs 尾部看到未格式化区域（FS_NONE），
    就在对应的 loop 设备上 `mkfs.f2fs -l rootfs_data` 并挂成 overlay。
 
-镜像本身只写到 squashfs 末尾（约 54 MiB）：rootfs 尾部不在镜像里，卡上那个位置
+镜像本身只写到 squashfs 末尾（默认布局约 54 MiB，动态裁剪后更小）：rootfs 尾部不在镜像里，卡上那个位置
 可能还是**上一张系统留下的旧 f2fs**。所以 `c2000-growfs` 在扩容时会把
 `align64k(bytes_used)` 处的 4 KiB 清零（除非那里是 `sysupgrade` 写下的 gzip
 配置备份），保证 fstools 看到的是 FS_NONE、按整卡新建 overlay。
 
 所以第一次启动后 `df -h /overlay` 就是整张卡（32 GB 卡约 28.8 GB）。
 `c2000-growfs` 每次启动都会跑，但幂等：rootfs 已经到卡尾就什么都不做；**只扩容、
-不缩小**（当前 GPT 的 rootfs 写到 LBA 479231，镜像只覆盖到 squashfs 末尾）。
+不缩小**（默认 32M 布局下当前 GPT 的 rootfs 写到 LBA 479231，镜像只覆盖到 squashfs 末尾）。
 中途断电最坏是本轮不扩容：备份 GPT 先写，主 GPT 仍是旧的、卡照常启动。
 
 ### 设备树的两处关键修改
@@ -432,9 +458,11 @@ rootfs 内部：squashfs 在偏移 0，f2fs（label `rootfs_data`）在 `align64
 ### 为什么 kernel 分区不带 initrd
 
 内核用 `root=PARTLABEL=rootfs` 直接挂 rootfs 分区的 squashfs，再由 fstools 接上 f2fs overlay。
-FIT 里只需要 kernel + DTB（约 14 MB，kernel 分区有 32 MiB）。当前 FIT 为 14,077,384 B；
-32 MiB 是给未来内核、initramfs 和 sysupgrade 留的余量。理论上可把 kernel 分区缩到 14 MiB
-（镜像约 36 MiB），但后续内核一旦变大就可能装不进烧在卡上的分区，因此默认不缩。
+FIT 里只需要 kernel + DTB。当前 FIT 为 14,077,384 B；默认 kernel 分区 32 MiB 是给未来
+内核、initramfs 和 sysupgrade 留的余量。`KERNEL_PARTITION_SIZE` 可改为固定大小，或用
+`dynamic` 按 FIT 大小向上取 512 B 扇区精确装下（当前镜像 35.4 MiB）、`dynamic+8M`
+再加 8 MiB 余量（43.4 MiB）。动态值越小镜像越小，但卡上 GPT 在首次写卡时就固定，
+后续内核一旦超过该分区，`sysupgrade` 就会失败、只能整盘重写；因此默认保留 32 MiB。
 
 ---
 

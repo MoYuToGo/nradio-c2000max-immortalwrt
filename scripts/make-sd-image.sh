@@ -6,8 +6,11 @@
 #
 #   ./scripts/make-sd-image.sh
 #   MODEM_MANAGER=mt5700 ./scripts/make-sd-image.sh  # must match the last build
+#   KERNEL_PARTITION_SIZE=dynamic ./scripts/make-sd-image.sh  # minimal kernel partition
 #
-# The image label comes from out/build-info.txt, which scripts/build.sh writes.
+# The image label and the default kernel partition size come from
+# out/build-info.txt, which scripts/build.sh writes.  KERNEL_PARTITION_SIZE
+# overrides the size for this packing only: <size>, dynamic, or dynamic+<size>.
 # This script only re-packs the rootfs of the *last* build, so asking for a
 # different variant is an error (override with FORCE=1).
 set -eu
@@ -18,6 +21,7 @@ OUT=${OUT:-$REPO_DIR/out}
 FORCE=${FORCE:-0}
 SYSUPGRADE=${SYSUPGRADE:-1}
 BUILD_INFO=${BUILD_INFO:-$OUT/build-info.txt}
+KERNEL_PARTITION_SIZE=${KERNEL_PARTITION_SIZE:-}
 
 # Reuse the tree the last build recorded in build-info.txt: reused trees live
 # outside build/ (SRC=/path ./scripts/build.sh --no-fetch).
@@ -38,6 +42,7 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 LABEL=""
 if [ -f "$BUILD_INFO" ]; then
 	LABEL=$(sed -n 's/^label=//p' "$BUILD_INFO" | head -n1)
+	[ -n "$KERNEL_PARTITION_SIZE" ] || KERNEL_PARTITION_SIZE=$(sed -n 's/^kernel_partition_size_spec=//p' "$BUILD_INFO" | head -n1)
 	bi_modem=$(sed -n 's/^modem=//p' "$BUILD_INFO" | head -n1)
 	bi_wifi=$(sed -n 's/^wifi=//p' "$BUILD_INFO" | head -n1)
 	for pair in "modem:$MODEM:$bi_modem" "wifi:$WIFI:$bi_wifi"; do
@@ -80,6 +85,9 @@ else
 	[ -n "$LABEL" ] || LABEL=qmodem
 	log "no build-info.txt; labelling the image '$LABEL' from the command line"
 fi
+
+[ -n "$KERNEL_PARTITION_SIZE" ] || KERNEL_PARTITION_SIZE=32M
+log "kernel partition: $KERNEL_PARTITION_SIZE"
 
 IMG_NAME=${IMG_NAME:-nradio_c2000-max-SD_25.12-$LABEL.img}
 
@@ -195,6 +203,8 @@ python3 "$REPO_DIR/sd/pack-sd-image.py" \
 	--gpt-source "$REPO_DIR/sd/gpt-prefix.bin" \
 	--kernel "$OUT/sd-kernel.itb" \
 	--squashfs "$OUT/rootfs.squashfs" \
+	--kernel-partition-size "$KERNEL_PARTITION_SIZE" \
+	--kernel-partition-size-file "$OUT/kernel-partition-size" \
 	--out "$OUT/$IMG_NAME"
 
 # ------------------------------------------------------- 7. sysupgrade tar
