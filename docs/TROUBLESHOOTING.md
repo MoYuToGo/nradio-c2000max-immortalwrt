@@ -49,32 +49,37 @@ GitHub 访问不稳时重试；也可以预先在 `build/immortalwrt` 里手动
 **插卡后仍进原厂系统**
 - U-Boot 环境 `boot_from_sd` 必须为 1：串口里 `printenv boot_from_sd`；
 - 卡必须是 `dd` 出来的整盘镜像，不是拷贝文件；
-- 不要再手工 `sgdisk -e` / 扩分区：镜像里的 p6 只到 200 MiB，首次启动由
+- 不要再手工 `sgdisk -e` / 扩分区：镜像里的 rootfs 只到 200 MiB，首次启动由
   `c2000-growfs` 扩到卡尾（见下一条）。手工改表反而可能和它的判断打架。
+
+**串口报 `Partition 'u-boot-env' not found!` / `Failed to boot from SD(-19)`**
+GPT 里缺 `u-boot-env` 条目。SPI U-Boot 读完 kernel FIT 后会按内置 DTB 的
+`u-boot,mmc-env-partition` 查找它；条目内容可以全零，但条目不能删。
+用本仓库的打包器重新生成镜像并整盘重写。
 
 **启动卡在 `clk_disable_unused` 或直接 panic**
 SD DTB 必须带 `clk_ignore_unused`，且 PCIe 节点必须是 5 个时钟。
 检查 `dmesg | grep -c SDES` 应为 0。
 
 **overlay 只有 177 MB，SD 卡空间没用满**
-镜像只写到 squashfs 末尾（约 63.5 MiB），GPT 里的 p6 仍是 200 MiB（构建时不知道
-卡容量）；首次启动应把 p6 扩到卡尾，并在整卡上新建 f2fs：
+镜像只写到 squashfs 末尾（约 54 MiB），GPT 里的 rootfs 仍是 200 MiB（构建时不知道
+卡容量）；首次启动应把 rootfs 扩到卡尾，并在整卡上新建 f2fs：
 
 ```sh
-cat /sys/class/block/mmcblk0p6/size      # 整卡约 60506112 扇区；409600 = 还没扩
+cat /sys/class/block/mmcblk0p3/size      # 整卡约 60506112 扇区；409600 = 还没扩
 /usr/sbin/c2000-growfs -n -v             # 只看计划，不写盘
 df -h /overlay                           # 扩容后应≈整卡（32 GB 卡约 28.8 GB）
 ```
 
-- p6 已经是整卡大小、但 `/overlay` 还小：overlay 是**上一次启动**按当时的
-  p6 建的 f2fs，fstools 不会自动扩已存在的 f2fs。`firstboot -y`（丢配置）或
+- rootfs 已经是整卡大小、但 `/overlay` 还小：overlay 是**上一次启动**按当时的
+  rootfs 建的 f2fs，fstools 不会自动扩已存在的 f2fs。`firstboot -y`（丢配置）或
   `sysupgrade -n` 重建即可；`sysupgrade` 保留配置时也会重建。
-- p6 仍是 409600 扇区：看 `/usr/sbin/c2000-growfs -v` 的报错。常见原因是卡上
+- rootfs 仍是 409600 扇区：看 `/usr/sbin/c2000-growfs -v` 的报错。常见原因是卡上
   不是本仓库的 GPT（没有 `rootfs` 分区名、或 `rootfs` 不是最后一个分区），
   或者用了 2026-12 之前的镜像（那时还没有这个钩子）——整盘重写一次。
 - 扩容失败不影响启动：退化行为就是旧的 177 MB overlay。
 - 刷小镜像后如果看到**上一套系统的配置/文件**：正常 `dd` 会连 GPT 前缀一起重写，
-  钩子必然扩容并清掉旧 overlay；只有 p6 被手工扩过（`sgdisk`/`parted`）时才会
+  钩子必然扩容并清掉旧 overlay；只有 rootfs 被手工扩过（`sgdisk`/`parted`）时才会
   跳过清理。`firstboot -y` 重建 overlay 即可（丢配置）。
 
 **rootfs 挂不上 / 进不了系统**
@@ -105,7 +110,7 @@ rootfs 没按 `align64k(bytes_used)` 补齐，或者用了旧脚本打的包。�
 不同蜂窝栈的 UCI 默认项不兼容，升级时加 `-n` 重置配置。
 
 **升级中断后进不去 SD 系统**
-写 p6 之前会先清 p5，U-Boot 因此回退 SPI 启动。拔卡，用读卡器重写整盘镜像；
+写 rootfs 之前会先清 kernel 分区，U-Boot 因此回退 SPI 启动。拔卡，用读卡器重写整盘镜像；
 不要通过写 SPI/mtd 去“救”SD 系统。已安装的软件包不会保留（升级前
 `sysupgrade -b` 备份配置、`opkg list-installed` 留档）。
 

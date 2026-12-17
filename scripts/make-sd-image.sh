@@ -6,7 +6,6 @@
 #
 #   ./scripts/make-sd-image.sh
 #   MODEM_MANAGER=mt5700 ./scripts/make-sd-image.sh  # must match the last build
-#   FACTORY=/path/to/factory.bin ./scripts/make-sd-image.sh   # include p3
 #
 # The image label comes from out/build-info.txt, which scripts/build.sh writes.
 # This script only re-packs the rootfs of the *last* build, so asking for a
@@ -16,7 +15,6 @@ set -eu
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SRC=${SRC:-}
 OUT=${OUT:-$REPO_DIR/out}
-FACTORY=${FACTORY:-}
 FORCE=${FORCE:-0}
 SYSUPGRADE=${SYSUPGRADE:-1}
 BUILD_INFO=${BUILD_INFO:-$OUT/build-info.txt}
@@ -111,7 +109,7 @@ MKIMAGE=$(pick "${MKIMAGE:-}" "$SRC/staging_dir/host/bin/mkimage" mkimage)
 MKSQUASHFS=$(pick "${MKSQUASHFS:-}" "$SRC/staging_dir/host/bin/mksquashfs4" mksquashfs)
 DTC=$(pick "${DTC:-}" "$LINUX_DIR/scripts/dtc/dtc" dtc)
 CPP=${CPP:-$(command -v cpp || true)}
-# Cross compiler for the board helper that grows p6 on first boot (see src/).
+# Cross compiler for the board helper that grows rootfs on first boot (see src/).
 CROSS_CC=$(ls "$SRC"/staging_dir/toolchain-*/bin/*-openwrt-linux-musl-gcc 2>/dev/null | head -1)
 
 [ -n "$MKIMAGE" ] || die "mkimage not found (built by the firmware build, or install u-boot-tools)"
@@ -132,11 +130,11 @@ $CPP -nostdinc \
 	}
 $DTC -I dts -O dtb -o "$OUT/sd.dtb" "$OUT/sd.dts" 2>>"$OUT/sd-dtc.log" || {
 	cat "$OUT/sd-dtc.log" >&2
-		die "dtc failed (warnings are normal, errors are not)"
+	die "dtc failed (warnings are normal, errors are not)"
 	}
 log "  $OUT/sd.dtb ($(stat -c %s "$OUT/sd.dtb") bytes)"
 
-# ------------------------------------------------- 2. kernel-only FIT for p5
+# ----------------------------------------------- 2. kernel FIT (kernel partition)
 log "building kernel FIT"
 sed -e "s|@KERNEL@|$KERNEL_IMAGE|g" -e "s|@DTB@|$OUT/sd.dtb|g" \
 	"$REPO_DIR/sd/sd-kernel.its.in" > "$OUT/sd-kernel.its"
@@ -144,7 +142,7 @@ $MKIMAGE -f "$OUT/sd-kernel.its" "$OUT/sd-kernel.itb" >/dev/null
 log "  $OUT/sd-kernel.itb ($(stat -c %s "$OUT/sd-kernel.itb") bytes)"
 
 # ------------------------------------------- 3. board helper (first-boot grow)
-# c2000-growfs rewrites the GPT so p6 fills the card and tells the running
+# c2000-growfs rewrites the GPT so rootfs fills the card and tells the running
 # kernel about it before libfstools formats the overlay (lib/preinit/79-...).
 # It is compiled here so it is part of the squashfs (and therefore of the
 # sysupgrade tar as well).
@@ -179,32 +177,25 @@ PAD=$(( (BYTES_USED + 65535) / 65536 * 65536 ))
 truncate -s "$PAD" "$OUT/rootfs.squashfs"
 log "  padded to $PAD bytes (align64k of bytes_used=$BYTES_USED)"
 
-# ------------------------------------------------------- 5. fit check for p6
-# p6 is 200 MiB in the image and grows to the whole card on first boot.  The
+# --------------------------------------------------- 5. fit check for rootfs
+# rootfs is 200 MiB in the image and grows to the whole card on first boot.  The
 # overlay is *not* pre-formatted any more: libfstools creates it on the first
 # boot, at the size the kernel sees then (i.e. the grown partition), which is
 # how the overlay ends up filling the card.  Only the squashfs must fit.
 SQ=$PAD
-P6_SIZE=$(( 409600 * 512 ))
+# Must match ROOTFS_SIZE in sd/pack-sd-image.py.
+ROOTFS_SIZE=$(( 409600 * 512 ))
 OFF=$(( (SQ + 65535) / 65536 * 65536 ))
-[ "$SQ" -le $(( P6_SIZE - 8 * 1024 * 1024 )) ] || die "squashfs too large for p6"
-log "p6: squashfs ${SQ} bytes, overlay from +${OFF} created on first boot"
+[ "$SQ" -le $(( ROOTFS_SIZE - 8 * 1024 * 1024 )) ] || die "squashfs too large for rootfs"
+log "rootfs: squashfs ${SQ} bytes, overlay from +${OFF} created on first boot"
 
 # ------------------------------------------------------------- 6. pack the card
 log "packing SD image"
-FACTORY_ARG=""
-if [ -n "$FACTORY" ]; then
-	[ -f "$FACTORY" ] || die "FACTORY file not found: $FACTORY"
-	FACTORY_ARG="--factory $FACTORY"
-fi
-
-# shellcheck disable=SC2086
 python3 "$REPO_DIR/sd/pack-sd-image.py" \
 	--gpt-source "$REPO_DIR/sd/gpt-prefix.bin" \
 	--kernel "$OUT/sd-kernel.itb" \
 	--squashfs "$OUT/rootfs.squashfs" \
-	--out "$OUT/$IMG_NAME" \
-	$FACTORY_ARG
+	--out "$OUT/$IMG_NAME"
 
 # ------------------------------------------------------- 7. sysupgrade tar
 # The SD system upgrades itself with a tar (emmc_upgrade_tar); the NAND

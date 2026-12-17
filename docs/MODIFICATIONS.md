@@ -17,7 +17,7 @@
    互斥符号自动生成并双向校验，见 [`VARIANTS.md`](VARIANTS.md)；
    蜂窝栈现有 `qmodem`（默认）、`mt5700`、`5gmodem`、`simple`
    （`overlay/modem/simple/` 里的简易脚本）；
-4. SD 双系统打包方式（p5 kernel FIT + p6 squashfs/f2fs）；p6 在首次启动时
+4. SD 双系统打包方式（u-boot-env + kernel FIT + rootfs squashfs/f2fs）；rootfs 在首次启动时
    扩到整张卡（`src/c2000-growfs.c` + preinit 钩子）；
 5. SD 系统内 `sysupgrade`（tar + `emmc_upgrade_tar`，与 NAND 的 FIT 路径按
    `/proc/cmdline` 分流）和对应的升级包产物。
@@ -107,12 +107,12 @@ self-contained musl 完成最终静态链接；`ring` 等依赖的 C/汇编复�
 
 ### 1.6 板级助手：首次启动扩容（`src/c2000-growfs.c`）
 
-镜像只能按 200 MiB 的 p6 打包（构建时不知道卡多大），overlay 想吃到整张卡
+镜像只能按 200 MiB 的 rootfs 打包（构建时不知道卡多大），overlay 想吃到整张卡
 要在目标机上做一次分区扩容。仓库里为此加了一个 C 助手和一处 preinit 钩子：
 
 | 文件 | 作用 |
 |---|---|
-| `src/c2000-growfs.c` | 改 GPT 让 `rootfs` 分区（p6）到卡尾，并用 `BLKPG_RESIZE_PARTITION` 让运行中的内核立即看到新尺寸 |
+| `src/c2000-growfs.c` | 改 GPT 让 `rootfs` 分区到卡尾，并用 `BLKPG_RESIZE_PARTITION` 让运行中的内核立即看到新尺寸 |
 | `overlay/base/lib/preinit/79-c2000-growfs` | 在 `preinit_main` 上注册钩子，排在 `80_mount_root` 之前 |
 
 它不是 OpenWrt 包，而是由 `scripts/make-sd-image.sh` 用构建树里的
@@ -197,23 +197,28 @@ patch/WM 固件全部正常。
 
 | 分区 | 起始 LBA | 大小 | 内容 |
 |---|---|---|---|
-| p1 bl2 | 1024 | 3.5 MiB | 全零 |
-| p2 u-boot-env | 8192 | 512 KiB | 全零 |
-| p3 factory | 9216 | 4 MiB | 可选，原厂 Factory 副本 |
-| p4 fip | 17408 | 2 MiB | 全零 |
-| p5 kernel | 21504 | 32 MiB | kernel-only FIT（约 14 MB） |
-| p6 rootfs | 87040 | 200 MiB（镜像最小值，首启扩到卡尾） | squashfs + f2fs 覆盖层 |
+| p1 u-boot-env | 1024 | 512 KiB | 全零（SPI U-Boot 按名查找，条目必需） |
+| p2 kernel | 2048 | 32 MiB | kernel-only FIT（约 14 MB） |
+| p3 rootfs | 67584 | 200 MiB（镜像最小值，首启扩到卡尾） | squashfs + f2fs 覆盖层 |
 
-p5 的 FIT 只包含 **kernel + SD DTB**，不带 initrd：内核按
-`root=PARTLABEL=rootfs` 直接挂 p6 的 squashfs。
+`sd/gpt-prefix.bin` 仍是厂商 6 分区前缀；`sd/pack-sd-image.py` 从中取
+`u-boot-env`/`kernel`/`rootfs` 的名称、type GUID 和 partition GUID，重写成上面的 3 分区表并重算 CRC。
+`u-boot-env` 的数据全零，但条目不能删：SPI U-Boot 读完 `kernel` FIT 后会按内置 DTB 的
+`u-boot,mmc-env-partition` 查找它。默认布局已去掉 `factory`（p3），因此不能直接换用
+0305/xshark/Mwrt 等依赖 SD p3 的第三方内核；需要这种兼容性时要另做保留 `factory` 的六分区版本。
 
-p6 内部：
+kernel 分区的 FIT 只包含 **kernel + SD DTB**，不带 initrd：内核按
+`root=PARTLABEL=rootfs` 直接挂 rootfs 分区的 squashfs。当前 FIT 为 14,077,384 B；
+32 MiB 是未来内核/initramfs 与 sysupgrade 的余量（最小可缩到 14 MiB，镜像约 36 MiB，
+但后续内核变大时 `sysupgrade` 会装不下，默认保留 32 MiB）。
+
+rootfs 内部：
 
 - squashfs 在偏移 0；镜像**只写到 squashfs 末尾**（`align64k(bytes_used)`，
-  约 63.5 MiB），p6 尾部不在镜像里；
+  约 54 MiB），rootfs 尾部不在镜像里；
 - f2fs（label `rootfs_data`）在 `align64k(squashfs 大小)` 处，填满剩余空间。
   它**不预置在镜像里**：容量取决于卡，libfstools 在首次启动时用
-  `block_volume_format()` 的 FS_NONE 分支把 p6 尾部整段格式化出来；
+  `block_volume_format()` 的 FS_NONE 分支把 rootfs 尾部整段格式化出来；
 - fstools 的 `rootdisk` 驱动读取 squashfs 超级块算出大小、64K 对齐后
   用 loop 设备把 f2fs 挂成 overlay。这是 OpenWrt 标准机制，fstools 本身没有改。
 
@@ -249,7 +254,7 @@ SD 和 NAND 两个版本**共用同一个板名** `nradio,c2000-max`，但升级
 
 - `nradio_sd_boot()`：用上面的判据区分两种启动方式；
 - `nradio_sd_tar_ok()`：检查 `ustar` magic、`sysupgrade-nradio_c2000-max/{CONTROL,kernel,root}`
-  三个成员、kernel ≤ p5、root 64 KiB 对齐且给 overlay 留出 ≥ 8 MiB、kernel 是
+  三个成员、kernel ≤ kernel 分区、root 64 KiB 对齐且给 overlay 留出 ≥ 8 MiB、kernel 是
   FIT（`d00dfeed`）、root 是 squashfs（`hsqs`）；
 - `platform_check_image()`：SD 上失败返回 **74**（`forceable=0`，`-F` 也绕不过）；
 - `platform_do_upgrade()`：SD 上校验失败 **`exit 1`**，因为 `do_stage2` 不检查
@@ -263,24 +268,24 @@ SD 和 NAND 两个版本**共用同一个板名** `nradio,c2000-max`，但升级
 用上游 `$SRC/scripts/sysupgrade-tar.sh` 保证 root 成员的 1 KiB 填充语义，再追加
 `fwtool` metadata 并回读 `cmp` 校验，最后进 `out/SHA256SUMS`。
 
-### 4.2 首次启动扩容（p6 占满整卡）
+### 4.2 首次启动扩容（rootfs 占满整卡）
 
-`dd` 任何容量的卡都用同一份约 63.5 MiB 的镜像（只写到 squashfs 末尾）。
+`dd` 任何容量的卡都用同一份约 54 MiB 的镜像（只写到 squashfs 末尾）。
 让 overlay 吃到整张卡的是三个既有机制的组合，没有改内核、没有改 fstools：
 
 | 步骤 | 位置 | 做什么 |
 |---|---|---|
 | 1 | `/lib/preinit/79-c2000-growfs` | preinit 里注册 `preinit_main` 钩子，排在 `80_mount_root` 之前 |
-| 2 | `/usr/sbin/c2000-growfs` | 把 GPT 里 p6 的 `last_lba` 改成 `卡扇区数 − 34`，重算 entries/header CRC，先写备份 GPT 再写主 GPT，更新保护性 MBR 的大小；随后 `BLKPG_RESIZE_PARTITION` 让内核立即看到新尺寸 |
+| 2 | `/usr/sbin/c2000-growfs` | 把 GPT 里 rootfs 的 `last_lba` 改成 `卡扇区数 − 34`，重算 entries/header CRC，先写备份 GPT 再写主 GPT，更新保护性 MBR 的大小；随后 `BLKPG_RESIZE_PARTITION` 让内核立即看到新尺寸 |
 | 3 | 同上，扩容时 | 把 `align64k(squashfs bytes_used)` 处的 4 KiB 清零，清掉卡上**上一张系统**留在 overlay 位置的旧 f2fs（若是 `sysupgrade` 写下的 gzip 配置备份则保留） |
-| 4 | libfstools `rootdisk` | 在 p6 尾部看到空区域（FS_NONE）→ `mkfs.f2fs -q -f -l rootfs_data` → 挂成 overlay |
+| 4 | libfstools `rootdisk` | 在 rootfs 尾部看到空区域（FS_NONE）→ `mkfs.f2fs -q -f -l rootfs_data` → 挂成 overlay |
 
 安全性质：
 
-- **只扩容、不缩小**：`last_lba` 已经不小于 `卡扇区数 − 34` 时直接返回。厂商
-  GPT 把 p6 的结尾写在 496639，而这张表假设的盘（496673 扇区）比它自带的
-  254 MB 镜像还大 33 个扇区，这种“表比盘大”的现状原样保留。
-- **只动最后一个分区**：要求 p6 的 GPT 名恰好是 `rootfs`，且没有起始 LBA
+- **只扩容、不缩小**：`last_lba` 已经不小于 `卡扇区数 − 34` 时直接返回。当前
+  GPT 把 rootfs 的结尾写在 LBA 479231，而镜像只覆盖到 squashfs 末尾（约 54 MiB）；
+  这种“表比盘大”的现状原样保留，由 `c2000-growfs` 处理。
+- **只动最后一个分区**：要求 GPT 名恰好是 `rootfs`，且没有起始 LBA
   更大的分区；GPT 头/表 CRC 不对、运行中的根分区不是它时拒绝执行。
 - **断电安全**：先清旧 overlay 并 `fsync`，再写 GPT（备份先、主表后）。最坏结果
   是这一轮按旧的 200 MiB 表启动，下次开机会重新扩容并再清一次；不会出现
@@ -291,7 +296,7 @@ SD 和 NAND 两个版本**共用同一个板名** `nradio,c2000-max`，但升级
 
 扩容后 f2fs 是 fstools 新建的，`sysupgrade` 路径也自动受益：升级时
 `emmc_copy_config` 把配置 tar 写到新的 overlay 起点，重启后 fstools 解出它、
-按当时的 p6 大小重新格式化、再把配置解回去（见 §4.1）。所以从支持 SD
+按当时的 rootfs 大小重新格式化、再把配置解回去（见 §4.1）。所以从支持 SD
 `sysupgrade` 的旧版本升级过来的卡，首次启动也会变成整卡 overlay；更早的
 镜像（`platform.sh` 还没 SD 分支）仍须整盘重写一次，见 README §4。
 
@@ -447,7 +452,8 @@ ModemManager 与 `qmi-utils`/`mbim-utils`/`sms-tool`/`adb`/`usb-modeswitch`
   [`VARIANTS.md`](VARIANTS.md) §7；
 - 没有新增内核补丁（只把主线已有的 kmod 打开；四套蜂窝方案用的也都是主线驱动）；
 - 没有改 U-Boot 环境变量（`boot_from_sd` 是原有设置）；
-- 没有改 fstools/`rootdisk`、没有改 GPT，也没有给 SD DTS 加 `rootdisk` 节点
-  （GPT 分区没有 `of_node`，SPI 侧也没有 `firmware` mtd，那条路走不通）；
-- SD `sysupgrade` 只写 `mmcblk0p5`/`mmcblk0p6`，不写 SPI NOR；
+- 没有改 fstools/`rootdisk`，也没有给 SD DTS 加 `rootdisk` 节点
+  （GPT 分区没有 `of_node`，SPI 侧也没有 `firmware` mtd，那条路走不通）；SD 的 GPT 布局由
+  `sd/pack-sd-image.py` 生成（见 §4），运行时只有 `c2000-growfs` 扩展 rootfs；
+- SD `sysupgrade` 只写 `mmcblk0p2`/`mmcblk0p3`，不写 SPI NOR；
 - 没有动 5G 模组固件，只通过 AT 命令拨号。

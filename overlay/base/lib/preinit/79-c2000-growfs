@@ -1,9 +1,9 @@
 #!/bin/sh
-# Grow the SD card's rootfs partition (p6) before libfstools mounts the overlay.
+# Grow the SD card's rootfs partition before libfstools mounts the overlay.
 #
-# The image is packed with the vendor GPT, whose p6 is 200 MiB, because the
-# card size is unknown at build time.  c2000-growfs rewrites the GPT so p6
-# ends at the end of the card and updates the running kernel's partition size
+# The image is packed with a 200 MiB rootfs partition because the card size
+# is unknown at build time.  c2000-growfs rewrites the GPT so rootfs ends at
+# the end of the card and updates the running kernel's partition size
 # (BLKPG), so the f2fs overlay that libfstools creates in 80_mount_root covers
 # the whole card on this very first boot.
 #

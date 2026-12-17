@@ -9,7 +9,7 @@
 #
 #   sysupgrade-nradio_c2000-max/{CONTROL,kernel,root} + fwtool metadata
 #
-# kernel is out/sd-kernel.itb (kernel-only FIT for p5), root is
+# kernel is out/sd-kernel.itb (kernel-only FIT for the kernel partition), root is
 # out/rootfs.squashfs (padded to align64k(bytes_used), i.e. exactly where
 # libfstools starts the f2fs overlay).  The NAND sysupgrade.itb must never be
 # used: it carries the NAND device tree and writes the SPI flash layout.
@@ -35,8 +35,9 @@ fi
 BOARD_DIR=nradio_c2000-max
 BOARD=nradio,c2000-max
 TAR_DIR=sysupgrade-nradio_c2000-max
-P5_SIZE=$(( 32 * 1024 * 1024 ))
-P6_SIZE=$(( 409600 * 512 ))
+# Must match the GPT layout in sd/pack-sd-image.py.
+KERNEL_SIZE=$(( 32 * 1024 * 1024 ))
+ROOTFS_SIZE=$(( 409600 * 512 ))
 MIN_OVERLAY=$(( 8 * 1024 * 1024 ))
 
 log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
@@ -87,8 +88,8 @@ if [ "$CUR" != "$PAD" ]; then
 	truncate -s "$PAD" "$SQ"
 fi
 [ $((PAD % 65536)) -eq 0 ] || die "internal error: pad $PAD is not 64 KiB aligned"
-[ $((PAD + MIN_OVERLAY)) -le "$P6_SIZE" ] || \
-	die "rootfs ($PAD bytes) leaves no room for the overlay in p6 ($P6_SIZE bytes)"
+[ $((PAD + MIN_OVERLAY)) -le "$ROOTFS_SIZE" ] || \
+	die "rootfs ($PAD bytes) leaves no room for the overlay in rootfs ($ROOTFS_SIZE bytes)"
 
 # --------------------------------------------------------------------- fwtool
 FWTOOL=$(pick "${FWTOOL:-}" "$SRC/staging_dir/host/bin/fwtool" fwtool)
@@ -140,10 +141,10 @@ member_size() {
 KSIZE=$(member_size kernel)
 RSIZE=$(member_size root)
 [ -n "$KSIZE" ] && [ -n "$RSIZE" ] || die "cannot read the member sizes of $TAR"
-[ "$KSIZE" -le "$P5_SIZE" ] || die "kernel ($KSIZE bytes) does not fit in p5 ($P5_SIZE bytes)"
+[ "$KSIZE" -le "$KERNEL_SIZE" ] || die "kernel ($KSIZE bytes) does not fit in the kernel partition ($KERNEL_SIZE bytes)"
 [ "$RSIZE" = "$PAD" ] || die "root member is $RSIZE bytes, expected the padded $PAD"
-[ "$RSIZE" -le $((P6_SIZE - MIN_OVERLAY)) ] || \
-	die "rootfs ($RSIZE bytes) leaves no room for the overlay in p6 ($P6_SIZE bytes)"
+[ "$RSIZE" -le $((ROOTFS_SIZE - MIN_OVERLAY)) ] || \
+	die "rootfs ($RSIZE bytes) leaves no room for the overlay in rootfs ($ROOTFS_SIZE bytes)"
 
 magic() {
 	tar xOf "$TAR" "$TAR_DIR/$1" 2>/dev/null | dd bs=1 count=4 2>/dev/null | \

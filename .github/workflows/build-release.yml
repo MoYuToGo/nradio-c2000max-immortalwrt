@@ -212,8 +212,8 @@ jobs:
           openssl pkey -pubin -in /etc/apk/keys/public-key.pem -outform DER | sha256sum
           ```
 
-          镜像只写到 squashfs 末尾（约 63.5 MiB），不再提供 `bootonly` 变体：
-          首次启动时 `c2000-growfs` 会把 p6 扩到卡尾并清掉 overlay 位置的旧数据。
+          镜像只写到 squashfs 末尾（约 54 MiB），不再提供 `bootonly` 变体：
+          首次启动时 `c2000-growfs` 会把 rootfs 扩到卡尾并清掉 overlay 位置的旧数据。
 
           `SHA256SUMS` 在所有构建完成后生成，覆盖全部 20 个资产（8 个镜像 +
           4 个 kmods 包 + 4 个 kmods 签名 + 4 个 kmods 公钥）。
@@ -227,7 +227,7 @@ jobs:
           sudo dd if=nradio_c2000-max-SD_25.12-qmodem.img of=/dev/sdX bs=4M conv=fsync status=progress
           sync
 
-          # 首次启动时 c2000-growfs 会把 p6 扩到卡尾并修正 GPT，
+          # 首次启动时 c2000-growfs 会把 rootfs 扩到卡尾并修正 GPT，
           # 不需要手工执行 sgdisk -e 或扩分区。
 
           # 卡内升级；跨蜂窝栈必须 -n

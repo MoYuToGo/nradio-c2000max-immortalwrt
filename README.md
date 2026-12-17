@@ -194,7 +194,7 @@ make image
 
 | 文件 | 说明 |
 |---|---|
-| `out/nradio_c2000-max-SD_25.12-qmodem.img` | 默认变体**完整 SD 镜像**（约 63.5 MiB），`dd` 到整张卡 |
+| `out/nradio_c2000-max-SD_25.12-qmodem.img` | 默认变体**完整 SD 镜像**（约 54 MiB），`dd` 到整张卡 |
 | `out/nradio_c2000-max-SD_25.12-<标签>.img` | 其它变体镜像，标签由三个轴拼成 |
 | `out/nradio_c2000-max-SD_25.12-<标签>-sysupgrade.tar` | **SD 系统内升级包**（`sysupgrade` 用），首刷不能 `dd` 它 |
 | `out/nradio_c2000-max-kmods_25.12-<标签>-<kver>.tar.gz` | 全量 kmod 的签名 APK 源（仅 `ALL_KMODS=1`） |
@@ -202,8 +202,8 @@ make image
 | `out/apk-signing-public-key.pem` | 本次构建的 APK 签名公钥（镜像里也有一份） |
 | `out/kmods-info.txt` | kmods 包的内核版本、包数、公钥指纹 |
 | `out/build-info.txt` | 上一次构建的变体、REF、`.config` 哈希（`make image` 用它命名并校验） |
-| `out/sd-kernel.itb` | p5 用的 kernel + DTB（FIT），可单独替换 |
-| `out/rootfs.squashfs` | p6 的只读根文件系统 |
+| `out/sd-kernel.itb` | kernel 分区用的 kernel + DTB（FIT），可单独替换 |
+| `out/rootfs.squashfs` | rootfs 分区的只读根文件系统 |
 | `out/SHA256SUMS` | 当前镜像的校验和 |
 
 标签的规则是「只写非默认值」：默认的 `mt76` 不写，所以默认镜像仍叫
@@ -259,9 +259,9 @@ sudo dd if=out/nradio_c2000-max-SD_25.12-mt5700.img of=/dev/sdX bs=4M conv=fsync
 sync
 ```
 
-镜像约 63.5 MiB：只写到 squashfs 末尾（也就是 overlay 的起点），卡再大也只写这一份；
+镜像约 54 MiB：只写到 squashfs 末尾（也就是 overlay 的起点），卡再大也只写这一份；
 **不要**再手工 `sgdisk -e` 或扩分区。首次启动时 `/usr/sbin/c2000-growfs`
-会把 p6 扩到卡尾、修正主/备 GPT、清掉 overlay 位置上的旧数据，libfstools
+会把 rootfs 扩到卡尾、修正主/备 GPT、清掉 overlay 位置上的旧数据，libfstools
 接着在整张卡上创建 f2fs overlay（见 §7）。
 
 插卡上电即从 SD 启动（U-Boot 已设 `boot_from_sd=1`）。**不要**对 SPI NOR 做任何写操作，
@@ -271,7 +271,7 @@ sync
 
 ## 4. SD 系统内升级（sysupgrade）
 
-卡上跑的系统可以在运行时升级 p5（kernel FIT）和 p6（squashfs + f2fs overlay），
+卡上跑的系统可以在运行时升级 kernel（FIT）和 rootfs（squashfs + f2fs overlay），
 默认保留配置。**前提是卡里已经是带本适配的镜像**（2026-12 之后的构建）；更早的
 镜像里 `platform.sh` 还是“检查通过、实际不升级、然后重启”的旧逻辑，必须先整盘
 重写一次卡，之后才能用 `sysupgrade`。
@@ -313,8 +313,8 @@ sysupgrade -n /tmp/nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar   # 重置配
 - **不要**用 NAND 的 `...-squashfs-sysupgrade.itb`：它的设备树和分区布局是 SPI
   闪存的。SD 只接受上面的 tar；FIT、坏 tar、缺成员的 tar 会被判成 74
   （`forceable=0`，`sysupgrade -F` 也绕不过）。
-- 升级只写 `/dev/mmcblk0p5`（kernel）和 `/dev/mmcblk0p6`（rootfs），不写 SPI、
-  不动 GPT。写 p6 前会先清 p5 的 8 个扇区，中断时 U-Boot 会回退 SPI 启动。
+- 升级只写 `/dev/mmcblk0p2`（kernel）和 `/dev/mmcblk0p3`（rootfs），不写 SPI、
+  不动 GPT。写 rootfs 前会先清 kernel 分区的 8 个扇区，中断时 U-Boot 会回退 SPI 启动。
 - 只保留**配置**：`-c`/`-o` 不会保留已装软件包，升级后需要重装
   （先 `sysupgrade -b` 备份，或 `opkg list-installed` 留档）。
 - 跨变体（例如 `qmodem → mt5700`）必须用 `-n`，否则旧配置和新栈不匹配。
@@ -367,8 +367,8 @@ overlay/wifi/<id>/             Wi-Fi 栈叠加（mt76 的 /etc/config/wireless�
 patches/                       板级补丁：设备注册、board.d、platform.sh
 patches/<轴>/<id>/             变体补丁（hw/pwmfan 的风扇 DTS、modem/<id> 的切卡补丁）
 kconf/<轴>/<id>.config         变体需要的目标内核 config 片段（尚未使用）
-sd/gpt-prefix.bin              厂商 GPT 前 34 扇区（分区表模板）
-sd/sd-kernel.its.in            p5 FIT 模板
+sd/gpt-prefix.bin              厂商 GPT 前 34 扇区（打包器据此生成 3 分区表）
+sd/sd-kernel.its.in            kernel FIT 模板
 sd/pack-sd-image.py            镜像打包脚本
 scripts/build.sh               构建流水线（轴解析 / 补丁回滚 / 校验 / 编译）
 scripts/reset-src.sh           把源码树恢复到 REF（离线，用 .c2000-pristine）
@@ -377,7 +377,7 @@ scripts/make-sd-image.sh       固件 -> SD 镜像 + sysupgrade tar（读 build-
 scripts/make-kmods.sh          全量 kmod -> 签名 APK 源 + 分离签名（ALL_KMODS=1）
 scripts/make-sysupgrade.sh     固件产物 -> SD sysupgrade tar（pad / metadata / 校验）
 scripts/flash-sd.sh            写卡（带安全检查）
-src/c2000-growfs.c             首次启动把 p6 扩到卡尾的小工具（C，静态链接）
+src/c2000-growfs.c             首次启动把 rootfs 扩到卡尾的小工具（C，静态链接）
 docs/                          变体机制、修改清单、硬件说明、HNAT、排错
 docs/CI.md                     GitHub Actions 构建/发布说明（矩阵、权限、排错）
 ```
@@ -393,35 +393,34 @@ docs/CI.md                     GitHub Actions 构建/发布说明（矩阵、权
 
 | 分区 | 起始 LBA | 大小 | 内容 |
 |---|---|---|---|
-| p1 bl2 | 1024 | 3.5 MiB | 全零 |
-| p2 u-boot-env | 8192 | 512 KiB | 全零 |
-| p3 factory | 9216 | 4 MiB | 可选，原厂 Factory 备份 |
-| p4 fip | 17408 | 2 MiB | 全零 |
-| p5 kernel | 21504 | 32 MiB | FIT：kernel + SD DTB |
-| p6 rootfs | 87040 | 200 MiB（镜像里的最小值，首次启动扩到卡尾） | squashfs + f2fs 覆盖层 |
+| p1 u-boot-env | 1024 | 512 KiB | 全零（SPI U-Boot 按名查找，条目必需） |
+| p2 kernel | 2048 | 32 MiB | FIT：kernel + SD DTB |
+| p3 rootfs | 67584 | 200 MiB（镜像里的最小值，首次启动扩到卡尾） | squashfs + f2fs 覆盖层 |
 
-p6 内部：squashfs 在偏移 0，f2fs（label `rootfs_data`）在 `align64k(squashfs 大小)`，
+默认布局已去掉 `factory`（p3），因此不能直接换用 0305/xshark/Mwrt 等依赖 SD p3 的第三方内核；
+需要这种兼容性时要另做保留 `factory` 的六分区版本。
+
+rootfs 内部：squashfs 在偏移 0，f2fs（label `rootfs_data`）在 `align64k(squashfs 大小)`，
 由 fstools 的 `rootdisk` 驱动自动发现并挂成 overlay —— 这是 OpenWrt 的标准机制。
 镜像里只写 squashfs，**不预置 f2fs**：overlay 要占多大取决于卡容量，构建时不知道。
 首次启动的顺序是：
 
 1. `/lib/preinit/79-c2000-growfs`（preinit，早于 `80_mount_root`）调用
-   `c2000-growfs`：把 GPT 里 `rootfs` 分区（p6）的 `last_lba` 改成
+   `c2000-growfs`：把 GPT 里 `rootfs` 分区的 `last_lba` 改成
    `卡扇区数 - 34`，重算 entries/header 的 CRC，**先写备份 GPT、再写主 GPT**，
    最后用 `BLKPG_RESIZE_PARTITION` 把新尺寸直接告诉运行中的内核
-   （不做整表重读：p6 正被挂成 `/`）。
-2. `80_mount_root` → libfstools 的 `rootdisk` 在 p6 尾部看到未格式化区域（FS_NONE），
+   （不做整表重读：rootfs 正被挂成 `/`）。
+2. `80_mount_root` → libfstools 的 `rootdisk` 在 rootfs 尾部看到未格式化区域（FS_NONE），
    就在对应的 loop 设备上 `mkfs.f2fs -l rootfs_data` 并挂成 overlay。
 
-镜像本身只写到 squashfs 末尾（约 63.5 MiB）：p6 尾部不在镜像里，卡上那个位置
+镜像本身只写到 squashfs 末尾（约 54 MiB）：rootfs 尾部不在镜像里，卡上那个位置
 可能还是**上一张系统留下的旧 f2fs**。所以 `c2000-growfs` 在扩容时会把
 `align64k(bytes_used)` 处的 4 KiB 清零（除非那里是 `sysupgrade` 写下的 gzip
 配置备份），保证 fstools 看到的是 FS_NONE、按整卡新建 overlay。
 
 所以第一次启动后 `df -h /overlay` 就是整张卡（32 GB 卡约 28.8 GB）。
-`c2000-growfs` 每次启动都会跑，但幂等：p6 已经到卡尾就什么都不做；**只扩容、
-不缩小**（厂商 GPT 把 p6 结尾写在 LBA 496639，而这张表假设的盘比它自带的
-254 MB 镜像还大 33 个扇区，这种"表比盘大"的情况原样保留）。
+`c2000-growfs` 每次启动都会跑，但幂等：rootfs 已经到卡尾就什么都不做；**只扩容、
+不缩小**（当前 GPT 的 rootfs 写到 LBA 479231，镜像只覆盖到 squashfs 末尾）。
 中途断电最坏是本轮不扩容：备份 GPT 先写，主 GPT 仍是旧的、卡照常启动。
 
 ### 设备树的两处关键修改
@@ -430,10 +429,12 @@ p6 内部：squashfs 在偏移 0，f2fs（label `rootfs_data`）在 `align64k(sq
    少 `pextp_clk` 时 `mt7996e` 下载 ROM patch 会让芯片复位（PCIe `SDES`），随后内核 panic。
 2. **bootargs 必须带 `clk_ignore_unused`**，否则内核在 `clk_disable_unused()` 死机。
 
-### 为什么 p5 不带 initrd
+### 为什么 kernel 分区不带 initrd
 
-内核用 `root=PARTLABEL=rootfs` 直接挂 p6 的 squashfs，再由 fstools 接上 f2fs overlay。
-FIT 里只需要 kernel + DTB（约 14 MB，p5 有 32 MiB）。
+内核用 `root=PARTLABEL=rootfs` 直接挂 rootfs 分区的 squashfs，再由 fstools 接上 f2fs overlay。
+FIT 里只需要 kernel + DTB（约 14 MB，kernel 分区有 32 MiB）。当前 FIT 为 14,077,384 B；
+32 MiB 是给未来内核、initramfs 和 sysupgrade 留的余量。理论上可把 kernel 分区缩到 14 MiB
+（镜像约 36 MiB），但后续内核一旦变大就可能装不进烧在卡上的分区，因此默认不缩。
 
 ---
 

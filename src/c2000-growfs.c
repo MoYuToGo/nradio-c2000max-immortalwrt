@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * c2000-growfs - grow the SD card's rootfs GPT partition (p6) to the card end
+ * c2000-growfs - grow the SD card's rootfs GPT partition to the card end
  *
- * The card image is written with the vendor GPT (34 sectors, p6 = 200 MiB) no
+ * The card image is written with a 3-partition GPT (34 sectors, rootfs = 200 MiB) no
  * matter how large the card is, because the image is built before the card is
  * known.  On the first boot the running system therefore only sees 200 MiB of
  * rootfs, of which ~22 MiB is squashfs and the rest is the f2fs overlay.
@@ -30,7 +30,7 @@
  *   c2000-growfs /dev/sdX   # explicit whole disk (or a file, for testing)
  *
  * The program is called from /lib/preinit/79-c2000-growfs, i.e. before
- * mount_root starts libfstools, and is idempotent: once p6 reaches the end of
+ * mount_root starts libfstools, and is idempotent: once rootfs reaches the end of
  * the card it prints "already" and exits 0.
  */
 #define _GNU_SOURCE
@@ -464,7 +464,7 @@ static int gpt_find_rootfs(const uint8_t *entries, size_t len, unsigned int esz,
 }
 
 /*
- * Where libfstools puts the overlay: align64k(squashfs bytes_used) inside p6.
+ * Where libfstools puts the overlay: align64k(squashfs bytes_used) inside rootfs.
  * The image is truncated exactly there, so everything after it comes from
  * whatever the card held before.  Returns 0 if the superblock does not look
  * like our squashfs.
@@ -663,7 +663,7 @@ int main(int argc, char **argv)
 		 * A gzip header means "sysupgrade config archive": emmc_copy_config
 		 * writes it at this very offset and preinit must leave it alone.
 		 * Anything else is a leftover from the card's previous content (the
-		 * image ends here, it does not zero the rest of p6).
+		 * image ends here, it does not zero the rest of rootfs).
 		 */
 		if (magic == htole32(0x00088b1f))
 			keep_backup = 1;
@@ -794,7 +794,7 @@ int main(int argc, char **argv)
 	if (fsync(fd) != 0)
 		log_warn("fsync: %m");
 
-	/* 4. let the running kernel see the new size (no BLKRRPART: p6 is /) */
+	/* 4. let the running kernel see the new size (no BLKRRPART: rootfs is /) */
 	if (is_blockdev) {
 		struct blkpg_partition bp;
 		struct blkpg_ioctl_arg arg;
@@ -813,7 +813,7 @@ int main(int argc, char **argv)
 			log_warn("partition table updated but BLKPG resize failed: %m");
 			log_warn("the overlay will stay small until the next boot");
 		} else if (verbose) {
-			log_info("kernel partition %d now ends at LBA %" PRIu64,
+			log_info("rootfs partition %d now ends at LBA %" PRIu64,
 				 p6 + 1, new_last);
 		}
 	}

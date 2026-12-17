@@ -65,6 +65,7 @@ read -r ans
 dd if="$IMG" of="$DEV" bs=4M conv=fsync status=progress
 sync
 blockdev --flushbufs "$DEV" 2>/dev/null || true
-# The image carries the vendor GPT with a 200 MiB p6; the first boot grows it
-# to the whole card (c2000-growfs), so there is nothing to fix up here.
-echo "done - power off, insert the card and boot (p6 grows to the card on first boot)"
+# The image carries the 3-partition GPT; rootfs is the last partition and
+# still 200 MiB.  The first boot grows it to the whole card (c2000-growfs), so
+# there is nothing to fix up here.
+echo "done - power off, insert the card and boot (rootfs grows to the card on first boot)"

@@ -1,10 +1,10 @@
 /dts-v1/;
 
 /*
- * FIT image for the SD-card boot partition (p5, 32 MiB).
+ * FIT image for the SD-card kernel partition (p2, 32 MiB).
  *
  * The image carries the kernel plus the *SD* device tree (the one whose
- * bootargs mount PARTLABEL=rootfs from p6 and that has the 5-clock PCIe
+ * bootargs mount PARTLABEL=rootfs and that has the 5-clock PCIe
  * node).  No ramdisk is included: the kernel mounts the squashfs root
  * directly, exactly like a normal OpenWrt squashfs boot.
  *

@@ -3,7 +3,7 @@
 `.github/workflows/build-release.yml` 在 GitHub 的 Ubuntu 24.04 runner 上构建
 **四个 modem 变体**。每个变体都开启 `ALL_KMODS=1`，产出 5 个文件：
 
-| 变体 | 整盘镜像（约 63.5 MiB） | 系统内升级 | 全量 kmods 源 | 分离签名 | kmods 公钥 |
+| 变体 | 整盘镜像（约 54 MiB） | 系统内升级 | 全量 kmods 源 | 分离签名 | kmods 公钥 |
 |---|---|---|---|---|---|
 | `qmodem`（默认） | `...-qmodem.img` | `...-qmodem-sysupgrade.tar` | `nradio_c2000-max-kmods_25.12-qmodem-<kver>.tar.gz` | `...tar.gz.sig` | `...-qmodem-public-key.pem` |
 | `mt5700` | `...-mt5700.img` | `...-mt5700-sysupgrade.tar` | `...-kmods_25.12-mt5700-<kver>.tar.gz` | `...tar.gz.sig` | `...-mt5700-public-key.pem` |
@@ -156,7 +156,7 @@ Android SDK、.NET、CodeQL、GHC、Swift、Boost 等预装工具链，要求清
 - 四个构建并行，总墙钟时间取决于最慢的任务。
 - 公开仓库的 Actions 分钟数和 artifact 存储免费；私有仓库按 Free 额度
   （2000 分钟/月）计算，一次 release 约消耗 4 × 2–4 小时，发布前留意额度。
-- 单个 release 资产上限 2 GiB；镜像约 63.5 MiB，单套 kmods 源可能 100–300 MB，
+- 单个 release 资产上限 2 GiB；镜像约 54 MiB，单套 kmods 源可能 100–300 MB，
   远低于上限。
 
 如果使用更大的 runner，可以设置仓库变量 `C2000_BUILD_JOBS`（例如 `8`），
@@ -176,8 +176,8 @@ sudo dd if=nradio_c2000-max-SD_25.12-qmodem.img of=/dev/sdX bs=4M conv=fsync sta
 sync
 ```
 
-镜像约 63.5 MiB（只写到 squashfs 末尾）；卡比镜像大时**不用**手工 `sgdisk -e`
-或扩分区。首次启动 `c2000-growfs` 会把 p6 扩到卡尾、清掉 overlay 位置的旧数据，
+镜像约 54 MiB（只写到 squashfs 末尾）；卡比镜像大时**不用**手工 `sgdisk -e`
+或扩分区。首次启动 `c2000-growfs` 会把 rootfs 扩到卡尾、清掉 overlay 位置的旧数据，
 libfstools 随即在整张卡上建 f2fs overlay（见 `TROUBLESHOOTING.md` 的
 「overlay 只有 177 MB」）。
 
