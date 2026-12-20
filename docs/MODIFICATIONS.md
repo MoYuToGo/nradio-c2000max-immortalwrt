@@ -44,6 +44,10 @@
 | `dts/mt7987a-nradio-c2000-max-sd.dts` | **SD 启动实际使用** |
 | `dts/wifi-mt76.dtsi` | Wi-Fi 轴的设备树片段：`pcie@0,0` 下的 `mt7990@0,0` |
 
+两份 DTS 都 `#include "mt7987b.dtsi"`、compatible 写 `mediatek,mt7987b`
+（实机 BL2 为 MT7987B、2 核，不再声明 CPU2/3），并保留 512 MB `memory` 覆盖。
+文件名里的 `mt7987a` 是历史命名，profile 和打包脚本沿用该路径。
+
 设备树以前放在 `patches/0004`（一个 600 行的「新增文件」补丁）。为了让 Wi-Fi
 驱动栈可切换，两个 `.dts` 改成仓库里的真实文件，`build.sh` 每次构建时把它们和
 **当前 Wi-Fi 变体**的片段一起拷进源码树（片段被拷成 `nradio-wifi.dtsi`，板级
@@ -179,17 +183,22 @@ mac80211/cfg80211 来自 backports **6.18.55**，都不产生内核树补丁。
 | `&pcie0` | `pinctrl-0=<&pcie0_pins>`、`reset-gpios=<&pio 38 ...>` | Wi-Fi 芯片 PERST#（属性名待修：本内核读 `wifi-reset-gpios`，见 `HARDWARE.md`） |
 | `&pcie0` 时钟 | **5 个**：`pl_250m`、`tl_26m`、`peri_26m`、`top_133m`、**`pextp_clk`** | 关键 |
 | `mt7990@0,0` | `nvmem-cells=<&eeprom_factory_0>` | 使用板上校准数据 |
-| `chosen/bootargs` | 含 **`clk_ignore_unused`**、`root=PARTLABEL=rootfs` | 见下 |
+| `chosen/bootargs` | `root=PARTLABEL=rootfs` 等，**不含 `clk_ignore_unused`** | 见下 |
+| `&uart0` | `pinctrl-0=<&uart0_pins>`、`status="okay"` | 真正的 ttyS0 控制台，同时持住 UART0 时钟 |
 | `gpio-export` | `cpe-sel0`(48) | 原厂同款，导出 `/sys/class/gpio/cpe-sel0/value`，供切卡使用 |
 | `gpio-hog` | `cpe-pwr`(49)、`fan-hw`(5) | 保持供电/风扇线固定，不暴露给用户态 |
 | `&fan` / `&pwm` | `disabled`（默认） | 只有风扇接口、没有风扇；`--with-pwmfan` 打开 |
+| `gpio-leds` | `label` 为 `hc:blue:status`、`hc:blue:sig1`/`sig2`/`sig3`、`hc:red:error` | 与 QModem `c2000_max.sh` 的 sysfs 名一致；只写 `function`/`color` 会导致脚本找不到 LED 并持续报错 |
 
 原厂 DTB 只有 4 个时钟（缺 `pextp_clk`）。用它启动时系统能跑、LAN/5G 正常，
 但只要 `mt7996e` 下载 ROM patch，芯片就会断开 PCIe（`RxErr` → `SDES`），
 随后内核在访问 Wi-Fi 寄存器时同步外部中止并 panic。补上第 5 个时钟后
 patch/WM 固件全部正常。
 
-`clk_ignore_unused` 同样是必须的：没有它，内核在 `clk_disable_unused()` 阶段死机。
+`uart0` 必须启用：早期 DTS 漏了 `&uart0`，8250 驱动不绑定，系统只剩 earlycon；
+`clk_disable_unused()` 会把无人认领的 UART0 时钟关掉，日志停在 `clk: Disabling unused clocks`
+后串口失声。当时据此误判为内核死机，用 `clk_ignore_unused` 绕过；现在两份 DTS 都显式启用
+`uart0`（并配置 `pinctrl-0 = <&uart0_pins>`），bootargs 已移除该参数。
 
 ---
 
@@ -419,7 +428,12 @@ stdout 会被丢弃，不落缓存页面就永远看不到槽位按钮。
 它把主线已有的 `kmod-usb-serial-qualcomm`、`kmod-usb-wdm`、`kmod-usb-net-cdc-mbim`、
 `kmod-usb-net-rndis`、`kmod-usb-net-huawei-cdc-ncm`、`kmod-usb-net-qmi-wwan`
 等模块打开；我们选的是**主线通用 QMI 驱动**，没有用 QModem 自带的厂商
-`qmi_wwan_q`/MHI 内核模块。
+`qmi_wwan_q`/MHI 内核模块。`qmodem.config` 另外选上了 `wget-ssl`：QModem 的
+C2000-MAX LED 脚本用 `wget-ssl` 探测外网状态（没有它脚本每 6 秒报错，状态灯/错误灯
+停在错误状态）；`wget-ssl` 依赖的 `libopenssl`/`zlib` 已在基础配置里。
+`patches/modem/qmodem/0002-led-internet-check-url.patch` 把脚本里的检测 URL 从
+`www.baidu.com` 改成 `http://www.baidu.com`，避免 wget-ssl 每 5 秒向日志打印
+`Prepended http:// to 'www.baidu.com'`（脚本看到 stderr 就记为 daemon.err）。
 
 **luci-app-mt5700**（`mt5700` 方案）来自 `github.com/LianXia233/luci-app-mt5700`，
 提交固定在 `configs/variants/modem/mt5700.feed`。GPL-3.0，前端是 LuCI JS，后端是同仓库
@@ -445,7 +459,7 @@ ModemManager 与 `qmi-utils`/`mbim-utils`/`sms-tool`/`adb`/`usb-modeswitch`
 | 芯片 ID `14c3:7993`，固件 `mt7990_*` | 同一颗芯片（原厂称 MT7993），走 mt76 `mt7996e` |
 | 原厂 DTB（4 时钟）patch 下载中复位 → panic | 缺 `pextp_clk` |
 | 主线 DTB（5 时钟）固件加载成功、AP 能起 | 修正后可用 |
-| 主线 DTB 在 `clk_disable_unused()` 死机 | 加 `clk_ignore_unused` |
+| 主线 DTB 日志停在 `clk_disable_unused` 后无输出 | 当时 `uart0` 未启用、UART 时钟被当作 unused 关闭；已启用 `uart0` 并移除 `clk_ignore_unused` |
 | Wi-Fi 5 平板关联失败 | 不认 EHT 信标；原厂/xshark 同样如此，需要时改 `HE20` |
 | 关联成功但拿不到 IP | AP 不在 `br-lan` 里，建桥后正常 |
 | EEPROM 无有效 per-band MAC | 用 `/etc/config/wireless` 的 `macaddr` 指定 |

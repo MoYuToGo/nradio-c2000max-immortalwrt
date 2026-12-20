@@ -10,11 +10,11 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
-#include "mt7987a.dtsi"
+#include "mt7987b.dtsi"
 
 / {
 	model = "NRadio C2000-MAX";
-	compatible = "nradio,c2000-max", "mediatek,mt7987a", "mediatek,mt7987";
+	compatible = "nradio,c2000-max", "mediatek,mt7987b", "mediatek,mt7987";
 
 	mediatek,env-part = "u-boot-env";
 	mediatek,env-offset = "0x0";
@@ -62,30 +62,35 @@
 		compatible = "gpio-leds";
 
 		led_status: led-status {
+			label = "hc:blue:status";
 			function = LED_FUNCTION_STATUS;
 			color = <LED_COLOR_ID_BLUE>;
 			gpios = <&pio 9 GPIO_ACTIVE_LOW>;
 		};
 
 		led_sig1: led-sig1 {
+			label = "hc:blue:sig1";
 			function = LED_FUNCTION_WLAN_2GHZ;
 			color = <LED_COLOR_ID_BLUE>;
 			gpios = <&pio 8 GPIO_ACTIVE_LOW>;
 		};
 
 		led_sig2: led-sig2 {
+			label = "hc:blue:sig2";
 			function = LED_FUNCTION_WLAN_5GHZ;
 			color = <LED_COLOR_ID_BLUE>;
 			gpios = <&pio 11 GPIO_ACTIVE_LOW>;
 		};
 
 		led_sig3: led-sig3 {
+			label = "hc:blue:sig3";
 			function = LED_FUNCTION_WLAN;
 			color = <LED_COLOR_ID_BLUE>;
 			gpios = <&pio 10 GPIO_ACTIVE_LOW>;
 		};
 
 		led_error: led-error {
+			label = "hc:red:error";
 			function = LED_FUNCTION_FAULT;
 			color = <LED_COLOR_ID_RED>;
 			gpios = <&pio 12 GPIO_ACTIVE_LOW>;
@@ -190,6 +195,12 @@
 		output-low;
 		line-name = "fan-hw";
 	};
+};
+
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_pins>;
+	status = "okay";
 };
 
 &pcie0 {

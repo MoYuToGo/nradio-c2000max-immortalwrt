@@ -57,9 +57,14 @@ GPT 里缺 `u-boot-env` 条目。SPI U-Boot 读完 kernel FIT 后会按内置 DT
 `u-boot,mmc-env-partition` 查找它；条目内容可以全零，但条目不能删。
 用本仓库的打包器重新生成镜像并整盘重写。
 
-**启动卡在 `clk_disable_unused` 或直接 panic**
-SD DTB 必须带 `clk_ignore_unused`，且 PCIe 节点必须是 5 个时钟。
-检查 `dmesg | grep -c SDES` 应为 0。
+**启动日志停在 `clk: Disabling unused clocks`，随后串口无输出**
+通常是 `uart0` 没有启用：8250 驱动不绑定，系统只剩 earlycon；`clk_disable_unused()`
+会关闭无人认领的 UART0 时钟。本仓库的两份 DTS 已启用 `&uart0`
+（`pinctrl-0 = <&uart0_pins>`、`status = "okay"`）。旧版本曾用 bootargs 里的
+`clk_ignore_unused` 绕开这个问题，现在不需要它。
+
+**启动 panic / Wi-Fi 下载 patch 后断链**
+PCIe 节点必须是 5 个时钟（含 `pextp_clk`）；检查 `dmesg | grep -c SDES` 应为 0。
 
 **overlay 只有 177 MB，SD 卡空间没用满**
 镜像只写到 squashfs 末尾（默认约 54 MiB，`dynamic` 时更小），GPT 里的 rootfs 仍是 200 MiB（构建时不知道

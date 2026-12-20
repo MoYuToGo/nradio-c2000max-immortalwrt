@@ -14,9 +14,11 @@
 | 存储扩展 | microSD（U-Boot 已设 `boot_from_sd=1`） |
 
 > SoC 变体按实机认定：BL2 打印 `CPU: MT7987B`，`/proc/cpuinfo` 只有 2 个 processor。
-> 厂商 DT 与现用 DTS 的 `compatible` 仍写 `mediatek,mt7987a`（文件名也沿用
-> `mt7987a-...`），那是已知待修项，不代表芯片型号；用 `mt7987a.dtsi` 会声明 4 个 CPU，
-> 启动日志出现 `psci: failed to boot CPU2/CPU3 (-95)`。
+> 两份 DTS 都基于 `mt7987b.dtsi`，`compatible` 为
+> `nradio,c2000-max`, `mediatek,mt7987b`, `mediatek,mt7987`：只声明 2 个 CPU，
+> thermal 冷却映射也只用 cpu0/cpu1，启动时不再出现
+> `psci: failed to boot CPU2/CPU3 (-95)`。文件名仍沿用 `mt7987a-...`
+> （`filogic.mk` 的 `DEVICE_DTS` 与打包脚本按此路径引用），只是历史命名。
 
 ## 以太网
 
@@ -115,12 +117,16 @@ SD 启动只读这些分区，不写。
 |---|---|---|
 | reset 键 | 1 | `KEY_RESTART` |
 | 另一个键 | 0 | 未映射 |
-| 状态灯 | 9 | `led_status`（绿） |
-| 信号灯 1–3 | 8 / 11 / 10 | |
-| 错误灯 | 12 | |
+| 状态灯 | 9 | `led_status`，sysfs `hc:blue:status` |
+| 信号灯 1–3 | 8 / 11 / 10 | `hc:blue:sig1` / `hc:blue:sig2` / `hc:blue:sig3` |
+| 错误灯 | 12 | `hc:red:error` |
 | `cpe-pwr` | 49 | 模组供电，低有效，输出高 |
 | `cpe-sel0` | 48 | SIM 卡槽选择：0=外置 SIM1，1=外置 SIM2/内置 eSIM 侧；`gpio-export`，用户态可写 |
 | `fan-hw` | 5 | 风扇，输出低 |
+
+DTS 的五个 LED 节点都带原厂 `label`（`hc:...`），内核生成的 sysfs 名与 QModem
+`c2000_max.sh` 使用的名字一致（该脚本按这些名字控制信号灯/状态灯/错误灯）；
+若只写 `function`/`color`，名字会变成 `blue:wlan-2ghz` 等，脚本找不到 LED 并持续报错。
 
 `fan-hw` 是风扇的硬件控制线（原厂用它做常转/温控切换）。板上只有 4-pin PWM
 风扇**接口**，出厂**不带风扇**，所以默认镜像里没有 `kmod-hwmon-pwmfan`，

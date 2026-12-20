@@ -345,6 +345,13 @@ sysupgrade -n /tmp/nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar   # 重置配
   （先 `sysupgrade -b` 备份，或 `opkg list-installed` 留档）。
 - 跨变体（例如 `qmodem → mt5700`）必须用 `-n`，否则旧配置和新栈不匹配。
 - 失败/中断：从 SPI 启动，用读卡器重写整盘镜像；旧卡保留即可回退。
+- 一键脚本：`./scripts/sysupgrade-router.sh [升级包]`（不传时取 `out/` 最新的
+  `*-sysupgrade.tar`）。脚本通过 SSH 流式上传并校验两端 sha256，先 `sysupgrade -T`，
+  再执行 `sysupgrade`（默认保留配置，`UPGRADE_ARGS=-n` 可重置配置），然后等待
+  重启（要求新的 `boot_id` 且启动时间很短）与 SSH 恢复。`ROUTER_HOST`、
+  `ROUTER_PORT`、`ROUTER_USER`、`ROUTER_PASS`、`UPGRADE_ARGS`、`WAIT_PING`（可选，
+  目标机重启后需能 ping 通该地址，例如 `223.5.5.5`）、`TIMEOUT` 都可用环境变量覆盖；
+  SSH 密钥优先，失败时用 sshpass + `ROUTER_PASS`（默认空密码）。
 
 ---
 
@@ -402,6 +409,7 @@ scripts/make-sd-image.sh       固件 -> SD 镜像 + sysupgrade tar（读 build-
 scripts/make-kmods.sh          全量 kmod -> 签名 APK 源 + 分离签名（ALL_KMODS=1）
 scripts/make-sysupgrade.sh     固件产物 -> SD sysupgrade tar（pad / metadata / 校验）
 scripts/flash-sd.sh            写卡（带安全检查）
+scripts/sysupgrade-router.sh   通用 SSH sysupgrade：上传校验、升级并等待重启恢复
 src/c2000-growfs.c             首次启动把 rootfs 扩到卡尾的小工具（C，静态链接）
 docs/                          变体机制、修改清单、硬件说明、HNAT、排错
 docs/CI.md                     GitHub Actions 构建/发布说明（矩阵、权限、排错）
@@ -448,11 +456,18 @@ rootfs 内部：squashfs 在偏移 0，f2fs（label `rootfs_data`）在 `align64
 不缩小**（默认 32M 布局下当前 GPT 的 rootfs 写到 LBA 479231，镜像只覆盖到 squashfs 末尾）。
 中途断电最坏是本轮不扩容：备份 GPT 先写，主 GPT 仍是旧的、卡照常启动。
 
-### 设备树的两处关键修改
+### 设备树的关键修改
 
 1. **PCIe 节点必须有 5 个时钟**（`pl_250m`、`tl_26m`、`peri_26m`、`top_133m`、**`pextp_clk`**）。
    少 `pextp_clk` 时 `mt7996e` 下载 ROM patch 会让芯片复位（PCIe `SDES`），随后内核 panic。
-2. **bootargs 必须带 `clk_ignore_unused`**，否则内核在 `clk_disable_unused()` 死机。
+2. **必须启用 `uart0`**（`pinctrl-0 = <&uart0_pins>`、`status = "okay"`），让 8250 驱动注册
+   真正的 `ttyS0` 并持有时钟。早期版本漏了 `&uart0`，系统只靠 earlycon；`clk_disable_unused()`
+   会关闭无人认领的 UART0 时钟，串口日志正好停在 `clk: Disabling unused clocks`。这个问题
+   曾用 `clk_ignore_unused` 规避，现在已启用 `uart0`，bootargs 里不再需要该参数。
+3. **DTS 基于 `mt7987b.dtsi`**（compatible `mediatek,mt7987b`），与实机 2 核 MT7987B
+   一致，不再声明 CPU2/3；文件名仍沿用 `mt7987a-...`（profile/脚本按路径引用）。
+4. **LED 节点带原厂 `label`**（`hc:blue:status`、`hc:blue:sig1..3`、`hc:red:error`），
+   以匹配 QModem 的 LED 脚本，避免脚本找不到 LED 而反复报错。
 
 ### 为什么 kernel 分区不带 initrd
 
