@@ -186,7 +186,7 @@ mac80211/cfg80211 来自 backports **6.18.55**，都不产生内核树补丁。
 | `gpio-export` | `cpe-sel0`(48) | 原厂同款，导出 `/sys/class/gpio/cpe-sel0/value`，供切卡使用 |
 | `gpio-hog` | `cpe-pwr`(49)、`fan-hw`(5) | 保持供电/风扇线固定，不暴露给用户态 |
 | `&fan` / `&pwm` | `disabled`（默认） | 只有风扇接口、没有风扇；`--with-pwmfan` 打开 |
-| `gpio-leds` | `label` 为 `hc:blue:status`、`hc:blue:sig1`/`sig2`/`sig3`、`hc:red:error` | 与 QModem `c2000_max.sh` 的 sysfs 名一致；只写 `function`/`color` 会导致脚本找不到 LED 并持续报错 |
+| `gpio-leds` | `label` 为 `c2000:power-green`/`power-red`、`c2000:signal-blue`/`green`/`red`，已移除 `function` | sysfs 名直接可读，颜色与实测一致；启动 aliases 仍指向电源绿/红 |
 
 原厂 DTB 只有 4 个时钟（缺 `pextp_clk`）。用它启动时系统能跑、LAN/5G 正常，
 但只要 `mt7996e` 下载 ROM patch，芯片就会断开 PCIe（`RxErr` → `SDES`），
@@ -426,12 +426,35 @@ stdout 会被丢弃，不落缓存页面就永远看不到槽位按钮。
 它把主线已有的 `kmod-usb-serial-qualcomm`、`kmod-usb-wdm`、`kmod-usb-net-cdc-mbim`、
 `kmod-usb-net-rndis`、`kmod-usb-net-huawei-cdc-ncm`、`kmod-usb-net-qmi-wwan`
 等模块打开；我们选的是**主线通用 QMI 驱动**，没有用 QModem 自带的厂商
-`qmi_wwan_q`/MHI 内核模块。`qmodem.config` 另外选上了 `wget-ssl`：QModem 的
-C2000-MAX LED 脚本用 `wget-ssl` 探测外网状态（没有它脚本每 6 秒报错，状态灯/错误灯
-停在错误状态）；`wget-ssl` 依赖的 `libopenssl`/`zlib` 已在基础配置里。
-`patches/modem/qmodem/0002-led-internet-check-url.patch` 把脚本里的检测 URL 从
-`www.baidu.com` 改成 `http://www.baidu.com`，避免 wget-ssl 每 5 秒向日志打印
-`Prepended http:// to 'www.baidu.com'`（脚本看到 stderr 就记为 daemon.err）。
+`qmi_wwan_q`/MHI 内核模块。
+
+C2000-MAX 的 LED 改由 OpenWrt 标准 LED 配置 + `qmodem` 应用型 trigger 管理：
+`patches/modem/qmodem/0002-remove-c2000-led-binding.patch` 删除 `03_qmodem` 中为
+`nradio,c2000-max` 注册的 `ucidef_add_qmodem_modem_status ... c2000_max`，QModem 不再
+启动 `c2000_max.sh`。`overlay/modem/qmodem/` 提供：
+
+- `etc/uci-defaults/99-c2000-leds`：升级时把已有 `qmodem_led.*.script=c2000_max` 的
+  实例置为 `enabled=0`，并清理旧的 `qmodem.*.led_script=c2000_max`；首次启动时补上三条
+  `system.led`（`c2000_signal_blue`/`green`/`red`，`trigger=qmodem`、`role=signal`、
+  `level=1/2/3`），已存在的条目不改；无信号/无 SIM 的 level 0 条目默认不预置，需要时
+  可在 LuCI 里给任意 LED 添加；
+- `usr/libexec/led-trigger/qmodem`：应用型 trigger 声明，`/etc/init.d/led` 看到后不再把
+  `qmodem` 写入内核 trigger；
+- `www/luci-static/resources/view/system/led-trigger/qmodem.js`：LuCI trigger 表单，
+  `kernel: false`，在标准 LED 页面提供 `role`/`level` 选项（含 level 0
+  `No signal / no SIM`）；中文翻译源文件 `po/zh_Hans/qmodem-led.po` 编译为
+  `usr/lib/lua/luci/i18n/qmodem-led.zh-cn.lmo`；
+- `usr/sbin/qmodem-led` + `etc/init.d/qmodem-led`（`S97`）：每 5 秒检查
+  `ubus call qmodem sim_info` 的 SIM 状态并读取 `cell_info` 的 RSRQ，按
+  `>= -12` / `>= -19` / 更差映射到 level 1/2/3；无 SIM、无模组或 RSRQ 缺失/越界时
+  映射到 level 0；只有用户配置了 level 0 条目时才会点亮对应 LED。`system` 配置变化会
+  重载服务。
+
+该 trigger 只在 `qmodem` 变体中提供，并且只处理 `role=signal` 的条目（默认三颗信号灯；
+无信号/无 SIM 是可选配置）；`mt5700`/`5gmodem`/`simple` 保持原状。`qmodem` 的电源灯
+不再按外网状态切换：电源绿保留启动阶段 `diag.sh` 的常亮，电源红不再自动用于无信号
+指示。旧 LED 脚本依赖的 `wget-ssl` 已经从 `qmodem.config`
+移除，`0002-led-internet-check-url.patch` 也一并删除。
 
 **luci-app-mt5700**（`mt5700` 方案）来自 `github.com/LianXia233/luci-app-mt5700`，
 提交固定在 `configs/variants/modem/mt5700.feed`。GPL-3.0，前端是 LuCI JS，后端是同仓库

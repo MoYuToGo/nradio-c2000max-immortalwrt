@@ -466,8 +466,11 @@ rootfs 内部：squashfs 在偏移 0，f2fs（label `rootfs_data`）在 `align64
    曾用 `clk_ignore_unused` 规避，现在已启用 `uart0`，bootargs 里不再需要该参数。
 3. **DTS 基于 `mt7987b.dtsi`**（compatible `mediatek,mt7987b`），与实机 2 核 MT7987B
    一致，不再声明 CPU2/3；文件名仍沿用 `mt7987a-...`（profile/脚本按路径引用）。
-4. **LED 节点带原厂 `label`**（`hc:blue:status`、`hc:blue:sig1..3`、`hc:red:error`），
-   以匹配 QModem 的 LED 脚本，避免脚本找不到 LED 而反复报错。
+4. **LED 节点使用可读的 `label`**（`c2000:power-green`、`c2000:power-red`、
+   `c2000:signal-blue/green/red`，不带 `function`），颜色与实测一致。`qmodem` 变体的
+   三颗信号灯由 `system.led` 的 `qmodem` 应用型 trigger 按 RSRQ 点亮，并提供
+   `level=0` 的无信号/无 SIM 档位（默认不预置 LED 条目），不再由 QModem 的
+   `c2000_max.sh` 控制；其它变体不新增应用型 trigger。
 
 ### 为什么 kernel 分区不带 initrd
 

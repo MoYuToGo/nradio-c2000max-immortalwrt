@@ -1,0 +1,40 @@
+#!/bin/sh
+# NRadio C2000-MAX: the signal LEDs (and the power-red no-signal indicator) are
+# owned by the qmodem application trigger.  Disable QModem's own c2000_max LED
+# script on upgraded configs and add the system.led entries once.
+
+if [ -f /etc/config/qmodem_led ]; then
+	for section in $(uci -q show qmodem_led | sed -n \
+		-e "s/^qmodem_led\.\([^=.]*\)=.*$/\1/p"); do
+		[ "$(uci -q get "qmodem_led.${section}.script")" = "c2000_max" ] || continue
+		uci -q set "qmodem_led.${section}.enabled=0"
+	done
+	uci -q commit qmodem_led
+fi
+
+if [ -f /etc/config/qmodem ]; then
+	for section in $(uci -q show qmodem | sed -n \
+		-e "s/^qmodem\.\([A-Za-z0-9_]*\)\.led_script='\{0,1\}c2000_max'\{0,1\}$/\1/p"); do
+		uci -q delete "qmodem.${section}.led_script"
+	done
+	uci -q commit qmodem
+fi
+
+add_signal_led() {
+	local section="$1" name="$2" sysfs="$3" level="$4"
+
+	uci -q get "system.${section}" >/dev/null && return 0
+	uci -q set "system.${section}=led"
+	uci -q set "system.${section}.name=${name}"
+	uci -q set "system.${section}.sysfs=${sysfs}"
+	uci -q set "system.${section}.trigger=qmodem"
+	uci -q set "system.${section}.role=signal"
+	uci -q set "system.${section}.level=${level}"
+}
+
+add_signal_led c2000_signal_blue 'C2000 Signal Blue' 'c2000:signal-blue' 1
+add_signal_led c2000_signal_green 'C2000 Signal Green' 'c2000:signal-green' 2
+add_signal_led c2000_signal_red 'C2000 Signal Red' 'c2000:signal-red' 3
+uci -q commit system
+
+exit 0

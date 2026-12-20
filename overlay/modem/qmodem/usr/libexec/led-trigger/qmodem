@@ -1,0 +1,4 @@
+#!/bin/sh
+# qmodem is an application LED trigger. /etc/init.d/led only needs to leave
+# the LEDs alone; /etc/init.d/qmodem-led drives them.
+logger -t led-trigger "LED trigger qmodem is handled by /etc/init.d/qmodem-led"

@@ -1,0 +1,95 @@
+#!/bin/sh
+# Drive the C2000-MAX signal LEDs from QModem's RSRQ.
+
+. /lib/functions.sh
+
+INTERVAL=5
+LEDS=
+
+collect_signal_leds() {
+	local cfg="$1"
+	local sysfs trigger role level
+
+	config_get sysfs "$cfg" sysfs
+	config_get trigger "$cfg" trigger
+	config_get role "$cfg" role
+	config_get level "$cfg" level
+	[ "$trigger" = "qmodem" ] || return 0
+	[ "$role" = "signal" ] || return 0
+	[ -n "$sysfs" ] || return 0
+	case "$level" in
+		0|1|2|3) ;;
+		*) return 0 ;;
+	esac
+	LEDS="$LEDS $cfg"
+}
+
+first_modem() {
+	uci -q show qmodem 2>/dev/null | sed -n \
+		-e 's/^qmodem\.\([A-Za-z0-9_]*\)=modem-device$/\1/p' \
+		-e "s/^qmodem\.\([A-Za-z0-9_]*\)='modem-device'$/\1/p" |
+		head -n 1
+}
+
+sim_ready() {
+	local modem="$1" status
+
+	[ -n "$modem" ] || return 1
+	status=$(ubus call qmodem sim_info "{\"config_section\":\"$modem\"}" 2>/dev/null |
+		jq -r '.modem_info[]? | select(.key == "SIM Status") | .value' 2>/dev/null |
+		head -n 1)
+	[ "$status" = "ready" ]
+}
+
+rsrq_level() {
+	local modem="$1" rsrq
+
+	[ -n "$modem" ] || { echo 0; return; }
+	rsrq=$(ubus call qmodem cell_info "{\"config_section\":\"$modem\"}" 2>/dev/null |
+		jq -r '.modem_info[]? | select(.key == "RSRQ") | .value' 2>/dev/null |
+		head -n 1)
+	case "$rsrq" in
+		''|null) echo 0; return ;;
+		*[!0-9-]*|--*|-|-) echo 0; return ;;
+	esac
+	if [ "$rsrq" -gt 20 ] || [ "$rsrq" -lt -43 ]; then
+		echo 0
+	elif [ "$rsrq" -ge -12 ]; then
+		echo 1
+	elif [ "$rsrq" -ge -19 ]; then
+		echo 2
+	else
+		echo 3
+	fi
+}
+
+set_led() {
+	local sysfs="$1" on="$2" path max
+
+	path="/sys/class/leds/$sysfs"
+	[ -d "$path" ] || return 0
+	echo none > "$path/trigger" 2>/dev/null
+	if [ "$on" = 1 ]; then
+		max=$(cat "$path/max_brightness" 2>/dev/null)
+		[ -n "$max" ] || max=1
+		echo "$max" > "$path/brightness" 2>/dev/null
+	else
+		echo 0 > "$path/brightness" 2>/dev/null
+	fi
+}
+
+while :; do
+	LEDS=
+	config_load system
+	config_foreach collect_signal_leds led
+	modem=$(first_modem)
+	level=0
+	sim_ready "$modem" && level=$(rsrq_level "$modem")
+	for cfg in $LEDS; do
+		config_get sysfs "$cfg" sysfs
+		config_get want "$cfg" level
+		[ "$level" = "$want" ] && on=1 || on=0
+		set_led "$sysfs" "$on"
+	done
+	sleep "$INTERVAL"
+done

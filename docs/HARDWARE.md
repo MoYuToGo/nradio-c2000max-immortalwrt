@@ -117,16 +117,25 @@ SD 启动只读这些分区，不写。
 |---|---|---|
 | reset 键 | 1 | `KEY_RESTART` |
 | 另一个键 | 0 | 未映射 |
-| 状态灯 | 9 | `led_status`，sysfs `hc:blue:status` |
-| 信号灯 1–3 | 8 / 11 / 10 | `hc:blue:sig1` / `hc:blue:sig2` / `hc:blue:sig3` |
-| 错误灯 | 12 | `hc:red:error` |
+| 电源灯（绿） | 9 | `led_status`，sysfs `c2000:power-green` |
+| 电源灯（红） | 12 | `led_error`，sysfs `c2000:power-red`；可在 qmodem 变体中配置为无信号/无 SIM 指示 |
+| 信号灯（蓝，信号最好） | 8 | `led_sig1`，sysfs `c2000:signal-blue` |
+| 信号灯（绿，信号一般） | 11 | `led_sig2`，sysfs `c2000:signal-green` |
+| 信号灯（红，信号最差） | 10 | `led_sig3`，sysfs `c2000:signal-red` |
 | `cpe-pwr` | 49 | 模组供电，低有效，输出高 |
 | `cpe-sel0` | 48 | SIM 卡槽选择：0=外置 SIM1，1=外置 SIM2/内置 eSIM 侧；`gpio-export`，用户态可写 |
 | `fan-hw` | 5 | 风扇，输出低 |
 
-DTS 的五个 LED 节点都带原厂 `label`（`hc:...`），内核生成的 sysfs 名与 QModem
-`c2000_max.sh` 使用的名字一致（该脚本按这些名字控制信号灯/状态灯/错误灯）；
-若只写 `function`/`color`，名字会变成 `blue:wlan-2ghz` 等，脚本找不到 LED 并持续报错。
+DTS 的五个 LED 节点用可读的 `label` 直接生成 sysfs 名（不带 `function`），
+颜色按用户逐个点亮确认的结果填写；启动 aliases 仍指向 `led_status`（电源绿）与
+`led_error`（电源红）。
+
+`qmodem` 变体不再由 QModem 的 `c2000_max.sh` 控制 LED：三颗信号灯由
+`/etc/config/system` 里 `trigger=qmodem`、`role=signal`、`level=1/2/3` 的条目交给
+`qmodem-led` 应用型 trigger，按 RSRQ 点亮对应颜色。无 SIM、无模组或 RSRQ 无效时
+映射到 `level=0`；默认不预置对应的 LED 条目，可在 LuCI 里把某颗灯（例如电源红）
+配置为 level 0。电源灯不再按外网状态切换，电源绿保留启动阶段 `diag.sh` 的常亮。
+其它变体不新增应用型 trigger。
 
 `fan-hw` 是风扇的硬件控制线（原厂用它做常转/温控切换）。板上只有 4-pin PWM
 风扇**接口**，出厂**不带风扇**，所以默认镜像里没有 `kmod-hwmon-pwmfan`，

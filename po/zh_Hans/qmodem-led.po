@@ -1,0 +1,53 @@
+# Translation for the qmodem LED trigger LuCI form
+msgid ""
+msgstr ""
+"Project-Id-Version: qmodem-led\n"
+"POT-Creation-Date: 2026-12-20 00:00+0000\n"
+"PO-Revision-Date: 2026-12-20 00:00+0000\n"
+"Last-Translator: NRadio C2000-MAX maintainers\n"
+"Language-Team: Chinese (Simplified)\n"
+"Language: zh_Hans\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "Cellular signal strength (service: qmodem-led)"
+msgstr "蜂窝信号强度（服务：qmodem-led）"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "Drives the C2000-MAX signal LEDs from QModem RSRQ and SIM state."
+msgstr "根据 QModem 的 RSRQ 和 SIM 状态驱动 C2000-MAX 信号灯。"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "Role"
+msgstr "角色"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "Signal strength"
+msgstr "信号强度"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "Signal level"
+msgstr "信号档位"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "Strong (blue)"
+msgstr "强（蓝）"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "Medium (green)"
+msgstr "中（绿）"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "Weak (red)"
+msgstr "弱（红）"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "No signal / no SIM"
+msgstr "无信号 / 无 SIM"
+
+# Source: www/luci-static/resources/view/system/led-trigger/qmodem.js
+msgid "RSRQ >= -12 dB: strong; >= -19 dB: medium; otherwise weak; no SIM or invalid RSRQ: no signal."
+msgstr "RSRQ ≥ -12 dB：强；≥ -19 dB：中；其他：弱；无 SIM 或 RSRQ 无效：无信号。"
