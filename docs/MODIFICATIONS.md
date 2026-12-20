@@ -428,6 +428,11 @@ stdout 会被丢弃，不落缓存页面就永远看不到槽位按钮。
 等模块打开；我们选的是**主线通用 QMI 驱动**，没有用 QModem 自带的厂商
 `qmi_wwan_q`/MHI 内核模块。
 
+C2000-MAX 的 USB 数据口在本适配中枚举为 `eth1`，QModem 自带的 `03_qmodem`
+板级默认却沿用其它固件的 `eth2`。`patches/modem/qmodem/0003-c2000-max-use-eth1.patch`
+把 `nradio,c2000-max` 的槽位名和默认别名都改为 `eth1`，QModem 的槽位/设备页和
+自动创建的拨号接口因此都显示并使用 `eth1`。
+
 C2000-MAX 的 LED 改由 OpenWrt 标准 LED 配置 + `qmodem` 应用型 trigger 管理：
 `patches/modem/qmodem/0002-remove-c2000-led-binding.patch` 删除 `03_qmodem` 中为
 `nradio,c2000-max` 注册的 `ucidef_add_qmodem_modem_status ... c2000_max`，QModem 不再

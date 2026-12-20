@@ -1,0 +1,11 @@
+diff --git a/feeds/qmodem/application/qmodem/files/etc/board.d/03_qmodem b/feeds/qmodem/application/qmodem/files/etc/board.d/03_qmodem
+--- a/feeds/qmodem/application/qmodem/files/etc/board.d/03_qmodem
++++ b/feeds/qmodem/application/qmodem/files/etc/board.d/03_qmodem
+@@ -20,6 +20,6 @@
+ 	;;
+ nradio,c2000-max)
+-	ucidef_add_qmodem_slot eth2 type usb slot 2-1 alias eth2
++	ucidef_add_qmodem_slot eth1 type usb slot 2-1 alias eth1
+ 	;;
+ hiveton,h5000m)
+ 	ucidef_set_qmodem_main enable_pcie_scan 0 start_delay 9
