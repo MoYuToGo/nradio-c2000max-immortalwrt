@@ -27,7 +27,7 @@
 #   ./scripts/build.sh --modem=mt5700           # luci-app-mt5700 stack
 #   ./scripts/build.sh --wifi=mtk               # (once a vendor variant exists)
 #   ./scripts/build.sh --prepare-only           # stop after variant verification
-#   ./scripts/build.sh --firmware-only          # stop after sysupgrade.itb
+#   ./scripts/build.sh --firmware-only          # stop after kernel/rootfs build
 #   SYSUPGRADE=0 ./scripts/build.sh             # skip the SD sysupgrade tar
 #   ./scripts/build.sh --with-pwmfan            # enable the optional fan
 #   ALL_KMODS=1 ./scripts/build.sh              # build every kernel module package
@@ -94,7 +94,7 @@ Usage: scripts/build.sh [options]
                       to fit a future kernel in such a card.
   --no-qmodem         deprecated alias for --modem=simple
   --prepare-only      resolve/verify variants and stop before compiling
-  --firmware-only     stop after the sysupgrade.itb (no SD image)
+  --firmware-only     stop after building kernel and rootfs (no SD image)
   --no-fetch          use the existing source tree at $SRC
   --list-variants     list the available variants and exit
   -j<N>               parallel build jobs (default: nproc)
@@ -887,12 +887,8 @@ log "building firmware with -j$JOBS (this takes a while)"
 # shellcheck disable=SC2086
 make -j"$JOBS" $MAKE_PKG_CONFIG || die "build failed"
 
-FW=bin/targets/mediatek/filogic
-[ -f "$FW/immortalwrt-mediatek-filogic-nradio_c2000-max-squashfs-sysupgrade.itb" ] || \
-	die "expected firmware image not found in $FW"
-
-ls -l "$FW"/*nradio_c2000-max*
-
+# This board is SD-only: no standard OpenWrt target image is built.  The SD
+# kernel FIT and rootfs are assembled later by scripts/make-sd-image.sh.
 stamp build
 
 if [ "$ALL_KMODS" = 1 ]; then
@@ -907,7 +903,7 @@ if [ "$ALL_KMODS" = 1 ]; then
 fi
 
 if [ "$FIRMWARE_ONLY" = 1 ]; then
-	log "firmware build done: $SRC/$FW"
+	log "firmware build done: kernel and rootfs in $SRC"
 	exit 0
 fi
 

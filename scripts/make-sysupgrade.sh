@@ -11,8 +11,8 @@
 #
 # kernel is out/sd-kernel.itb (kernel-only FIT for the kernel partition), root is
 # out/rootfs.squashfs (padded to align64k(bytes_used), i.e. exactly where
-# libfstools starts the f2fs overlay).  The NAND sysupgrade.itb must never be
-# used: it carries the NAND device tree and writes the SPI flash layout.
+# libfstools starts the f2fs overlay).  The SD board has no NAND firmware image;
+# this tar is its only sysupgrade format.
 #
 # scripts/make-sd-image.sh calls this after packing the card image, so
 # `make`/`make image` produce both artifacts.  `make sysupgrade` runs it on its

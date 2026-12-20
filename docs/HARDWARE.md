@@ -14,7 +14,7 @@
 | 存储扩展 | microSD（U-Boot 已设 `boot_from_sd=1`） |
 
 > SoC 变体按实机认定：BL2 打印 `CPU: MT7987B`，`/proc/cpuinfo` 只有 2 个 processor。
-> 两份 DTS 都基于 `mt7987b.dtsi`，`compatible` 为
+> 板级 DTS 基于 `mt7987b.dtsi`，`compatible` 为
 > `nradio,c2000-max`, `mediatek,mt7987b`, `mediatek,mt7987`：只声明 2 个 CPU，
 > thermal 冷却映射也只用 cpu0/cpu1，启动时不再出现
 > `psci: failed to boot CPU2/CPU3 (-95)`。文件名仍沿用 `mt7987a-...`
@@ -107,7 +107,7 @@ HVSST 错误忽略，最后再用 `AT+CPIN?` 确认。目标槽无卡时**只告
 | Factory | 0x050000 | 1 MiB |
 | bdinfo | 0x150000 | 512 KiB |
 | FIP | 0x1d0000 | 1 MiB |
-| firmware | 0x2d0000 | 约 29 MiB（规范构建时使用） |
+| firmware | 0x2d0000 | 约 29 MiB（原厂固件分区，本适配不生成也不写入） |
 
 SD 启动只读这些分区，不写。
 

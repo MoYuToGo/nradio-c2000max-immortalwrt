@@ -1,22 +1,13 @@
-diff --git a/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh b/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
-index c21c3d6..b6ef304 100644
 --- a/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
 +++ b/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
-@@ -106,10 +106,121 @@ xiaomi_initial_setup()
+@@ -106,10 +106,110 @@
  	esac
  }
  
-+# The SD and NAND images share the board name nradio,c2000-max.  The SD image
-+# boots with root=PARTLABEL=rootfs from mmcblk0p6 and needs the tar/eMMC upgrade
-+# path; the NAND image keeps a FIT + rootdisk=firmware and the FIT path.
-+# /proc/cmdline is what tells the two apart.
-+nradio_sd_boot() {
-+	grep -q 'root=PARTLABEL=rootfs' /proc/cmdline 2>/dev/null || return 1
-+	[ -n "$(find_mmc_part kernel)" ] || return 1
-+	[ -n "$(find_mmc_part rootfs)" ] || return 1
-+	return 0
-+}
-+
++# NRadio C2000-MAX is SD-only: it boots with root=PARTLABEL=rootfs and upgrades
++# with a tar containing the kernel FIT and rootfs squashfs.  No NAND/FIT image
++# is built for this board, so sysupgrade must reject anything that is not a
++# complete SD tar.
 +nradio_sd_part_size() {
 +	local dev
 +
@@ -39,7 +30,7 @@ index c21c3d6..b6ef304 100644
 +# look at platform_do_upgrade's return value.
 +nradio_sd_tar_ok() {
 +	local file="$1" dir="sysupgrade-nradio_c2000-max" members member
-+	local ksize rsize magic p5 p6
++	local ksize rsize magic kpart rpart
 +
 +	[ -f "$file" ] || return 1
 +	[ "$(dd if="$file" bs=1 skip=257 count=5 2>/dev/null)" = "ustar" ] || {
@@ -79,14 +70,14 @@ index c21c3d6..b6ef304 100644
 +		return 1
 +	}
 +
-+	p5=$(nradio_sd_part_size kernel)
-+	p6=$(nradio_sd_part_size rootfs)
-+	[ -n "$p5" ] && [ -n "$p6" ] || {
++	kpart=$(nradio_sd_part_size kernel)
++	rpart=$(nradio_sd_part_size rootfs)
++	[ -n "$kpart" ] && [ -n "$rpart" ] || {
 +		echo "cannot identify the SD kernel/rootfs partitions" >&2
 +		return 1
 +	}
-+	[ "$ksize" -le "$p5" ] || {
-+		echo "kernel ($ksize bytes) does not fit in p5 ($p5 bytes)" >&2
++	[ "$ksize" -le "$kpart" ] || {
++		echo "kernel ($ksize bytes) does not fit in the kernel partition ($kpart bytes)" >&2
 +		return 1
 +	}
 +	# make-sd-image.sh pads the rootfs to align64k(bytes_used), so the tar member
@@ -96,8 +87,8 @@ index c21c3d6..b6ef304 100644
 +		echo "rootfs ($rsize bytes) is not 64 KiB aligned" >&2
 +		return 1
 +	}
-+	[ "$rsize" -le $((p6 - 8 * 1024 * 1024)) ] || {
-+		echo "rootfs ($rsize bytes) leaves no room for the overlay in p6 ($p6 bytes)" >&2
++	[ "$rsize" -le $((rpart - 8 * 1024 * 1024)) ] || {
++		echo "rootfs ($rsize bytes) leaves no room for the overlay in the rootfs partition ($rpart bytes)" >&2
 +		return 1
 +	}
 +	return 0
@@ -108,48 +99,38 @@ index c21c3d6..b6ef304 100644
  
  	case "$board" in
 +	nradio,c2000-max)
-+		if nradio_sd_boot; then
-+			nradio_sd_tar_ok "$1" || {
-+				echo "SD sysupgrade requires a valid sysupgrade tar." >&2
-+				exit 1
-+			}
-+			CI_KERNPART="kernel"
-+			CI_ROOTPART="rootfs"
-+			emmc_upgrade_tar "$1"
-+			sync
-+		else
-+			fit_do_upgrade "$1"
-+		fi
++		nradio_sd_tar_ok "$1" || {
++			echo "SD sysupgrade requires a valid sysupgrade tar." >&2
++			exit 1
++		}
++		CI_KERNPART="kernel"
++		CI_ROOTPART="rootfs"
++		emmc_upgrade_tar "$1"
++		sync
 +		;;
  	abt,asr3000|\
  	acer,predator-w6x-ubootmod|\
  	asus,zenwifi-bt8-ubootmod|\
-@@ -358,6 +469,16 @@ platform_check_image() {
+@@ -358,6 +458,12 @@
  	[ "$#" -gt 1 ] && return 1
  
  	case "$board" in
 +	nradio,c2000-max)
-+		if nradio_sd_boot; then
-+			# 74 marks the image broken (forceable=0): a FIT or a malformed
-+			# tar must never reach p5, not even with sysupgrade -F.
-+			nradio_sd_tar_ok "$1" || return 74
-+			return 0
-+		fi
-+		fit_check_image "$1"
-+		return $?
++		# 74 marks the image broken (forceable=0): a FIT or a malformed tar
++		# must never reach the kernel partition, not even with sysupgrade -F.
++		nradio_sd_tar_ok "$1" || return 74
++		return 0
 +		;;
  	abt,asr3000|\
  	acer,predator-w6x-ubootmod|\
  	asus,zenwifi-bt8-ubootmod|\
-@@ -444,6 +565,12 @@ platform_check_image() {
+@@ -444,6 +550,10 @@
  
  platform_copy_config() {
  	case "$(board_name)" in
 +	nradio,c2000-max)
-+		if nradio_sd_boot; then
-+			emmc_copy_config
-+			sync
-+		fi
++		emmc_copy_config
++		sync
 +		;;
  	acer,predator-w6|\
  	acer,predator-w6d|\

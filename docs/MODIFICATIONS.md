@@ -10,7 +10,7 @@
 主线已经包含 MT7987、MT7990（mt76）、MT5700M（cdc_ncm）所需的全部支持。
 本适配**没有新增内核补丁**，只是把主线已有的内核模块按需打开。相对主线增加了：
 
-1. 一个板级 device profile 和两个 DTS（`mt7987a-nradio-c2000-max{,-sd}.dts`）；
+1. 一个 SD-only 板级 device profile 和一份板级 DTS（`mt7987a-nradio-c2000-max.dts`）；
 2. rootfs 默认配置（网桥、双频 AP、防火墙、IPv6 中继）；
 3. 一套**可组合的变体机制**：三个轴（`MODEM` / `WIFI` / `PWM_FAN`）各带若干
    互斥变体，包选择、三方源、rootfs 覆盖层、补丁、设备树片段都按轴叠加，
@@ -19,8 +19,8 @@
    （`overlay/modem/simple/` 里的简易脚本）；
 4. SD 双系统打包方式（u-boot-env + kernel FIT + rootfs squashfs/f2fs）；rootfs 在首次启动时
    扩到整张卡（`src/c2000-growfs.c` + preinit 钩子）；
-5. SD 系统内 `sysupgrade`（tar + `emmc_upgrade_tar`，与 NAND 的 FIT 路径按
-   `/proc/cmdline` 分流）和对应的升级包产物。
+5. SD 系统内 `sysupgrade`（tar + `emmc_upgrade_tar`）和对应的升级包产物；
+   不生成 NAND 镜像，也不再保留 FIT 升级分支。
 
 ---
 
@@ -30,29 +30,27 @@
 
 | 文件 | 改动 | 目的 |
 |---|---|---|
-| `target/linux/mediatek/image/filogic.mk` | 新增 `Device/nradio_c2000-max`（+18 行 + 2 行注释） | 注册设备、DTS、包列表、sysupgrade 规则 |
+| `target/linux/mediatek/image/filogic.mk` | 新增 `Device/nradio_c2000-max`（`IMAGES` 置空，不生成标准镜像） | 注册 SD-only 设备、DTS、包列表 |
 | `target/linux/mediatek/filogic/base-files/etc/board.d/02_network` | 加入 `nradio,c2000-max`（+1 行） | 首次启动生成 lan/wan |
-| `target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh` | 新增 `nradio_sd_boot()` / `nradio_sd_part_size()` / `nradio_sd_member_size()` / `nradio_sd_tar_ok()`，并在 check/do_upgrade/copy_config 三处分流（+约 110 行） | SD 走 tar + `emmc_upgrade_tar`，NAND 保留 FIT；见 §4.1 |
+| `target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh` | 新增 `nradio_sd_part_size()` / `nradio_sd_member_size()` / `nradio_sd_tar_ok()`，并让 check/do_upgrade/copy_config 直接走 SD tar 路径 | SD-only 升级校验与写入；见 §4.1 |
 
 对应 `patches/0001`–`0003`。
 
-### 1.2 新增文件（2 个 DTS，不在补丁里）
+### 1.2 新增文件（板级 DTS 与 Wi-Fi 片段，不在补丁里）
 
 | 文件 | 用途 |
 |---|---|
-| `dts/mt7987a-nradio-c2000-max.dts` | 规范构建（NAND/sysupgrade）用 |
-| `dts/mt7987a-nradio-c2000-max-sd.dts` | **SD 启动实际使用** |
+| `dts/mt7987a-nradio-c2000-max.dts` | 唯一的板级 DTS，SD 启动使用 |
 | `dts/wifi-mt76.dtsi` | Wi-Fi 轴的设备树片段：`pcie@0,0` 下的 `mt7990@0,0` |
 
-两份 DTS 都 `#include "mt7987b.dtsi"`、compatible 写 `mediatek,mt7987b`
+板级 DTS `#include "mt7987b.dtsi"`、compatible 写 `mediatek,mt7987b`
 （实机 BL2 为 MT7987B、2 核，不再声明 CPU2/3），并保留 512 MB `memory` 覆盖。
 文件名里的 `mt7987a` 是历史命名，profile 和打包脚本沿用该路径。
 
 设备树以前放在 `patches/0004`（一个 600 行的「新增文件」补丁）。为了让 Wi-Fi
-驱动栈可切换，两个 `.dts` 改成仓库里的真实文件，`build.sh` 每次构建时把它们和
+驱动栈可切换，板级 DTS 改成仓库里的真实文件，`build.sh` 每次构建时把它和
 **当前 Wi-Fi 变体**的片段一起拷进源码树（片段被拷成 `nradio-wifi.dtsi`，板级
-DTS 末尾 `#include` 它）。这样换驱动只换一个片段文件，不需要重新生成补丁；两份
-DTS 也仍然可以独立编辑。拆分后编出的 DTB 与拆分前**逐字节一致**（已用 `cmp` 验证）。
+DTS 末尾 `#include` 它）。这样换驱动只换一个片段文件，不需要重新生成补丁。
 
 默认构建里 DTS 的 `&fan` / `&pwm` 是 `disabled`——板上只有 PWM 风扇接口、出厂
 不带风扇。`patches/hw/pwmfan/0005-dts-enable-pwm-fan.patch` 只把这两个节点改回
@@ -172,7 +170,7 @@ mac80211/cfg80211 来自 backports **6.18.55**，都不产生内核树补丁。
 
 ---
 
-## 3. SD 设备树（`...-sd.dts`）关键点
+## 3. SD 设备树（`mt7987a-nradio-c2000-max.dts`）关键点
 
 | 项 | 取值 | 说明 |
 |---|---|---|
@@ -197,7 +195,7 @@ patch/WM 固件全部正常。
 
 `uart0` 必须启用：早期 DTS 漏了 `&uart0`，8250 驱动不绑定，系统只剩 earlycon；
 `clk_disable_unused()` 会把无人认领的 UART0 时钟关掉，日志停在 `clk: Disabling unused clocks`
-后串口失声。当时据此误判为内核死机，用 `clk_ignore_unused` 绕过；现在两份 DTS 都显式启用
+后串口失声。当时据此误判为内核死机，用 `clk_ignore_unused` 绕过；现在 DTS 显式启用
 `uart0`（并配置 `pinctrl-0 = <&uart0_pins>`），bootargs 已移除该参数。
 
 ---
@@ -256,28 +254,28 @@ squashfs 参数必须是：
 本内核未开 `CONFIG_SQUASHFS_XATTR` / `CONFIG_XZ_DEC_ARM`，带 xattr 或用
 `-Xbcj arm` 生成的镜像挂不上。
 
-### 4.1 sysupgrade 的分流（SD vs NAND）
+### 4.1 SD 专用 sysupgrade
 
-SD 和 NAND 两个版本**共用同一个板名** `nradio,c2000-max`，但升级介质不同：
+本仓库只构建 SD 镜像，没有 NAND 固件，也不保留按 `/proc/cmdline` 分流的 FIT 路径。
+设备名固定为 `nradio,c2000-max`，升级包固定是 tar：
 
-| 运行介质 | 判据 | 包格式 | 写入 |
-|---|---|---|---|
-| SD | `/proc/cmdline` 含 `root=PARTLABEL=rootfs`，且能找到 GPT 的 `kernel`/`rootfs` 分区 | tar | `CI_KERNPART=kernel`、`CI_ROOTPART=rootfs` → `emmc_upgrade_tar` |
-| NAND | 其余情况 | FIT `.itb` | `fit_do_upgrade` |
+- 包格式：`sysupgrade-nradio_c2000-max/{CONTROL,kernel,root}`，其中 kernel 是
+  kernel-only FIT，root 是 squashfs；
+- 写入：`CI_KERNPART=kernel`、`CI_ROOTPART=rootfs` → `emmc_upgrade_tar`；
+  只写 `mmcblk0p2`/`mmcblk0p3`，不改 GPT，不写 SPI。
 
 `platform.sh` 的改动（`patches/0003`）：
 
-- `nradio_sd_boot()`：用上面的判据区分两种启动方式；
 - `nradio_sd_tar_ok()`：检查 `ustar` magic、`sysupgrade-nradio_c2000-max/{CONTROL,kernel,root}`
   三个成员、kernel ≤ kernel 分区、root 64 KiB 对齐且给 overlay 留出 ≥ 8 MiB、kernel 是
   FIT（`d00dfeed`）、root 是 squashfs（`hsqs`）；
-- `platform_check_image()`：SD 上失败返回 **74**（`forceable=0`，`-F` 也绕不过）；
-- `platform_do_upgrade()`：SD 上校验失败 **`exit 1`**，因为 `do_stage2` 不检查
+- `platform_check_image()`：失败返回 **74**（`forceable=0`，`-F` 也绕不过）；
+- `platform_do_upgrade()`：校验失败 **`exit 1`**，因为 `do_stage2` 不检查
   返回值，只 `return 1` 会“白重启”；随后 `emmc_upgrade_tar` + `sync`；
-- `platform_copy_config()`：SD 上用 `emmc_copy_config` 把 `/tmp/sysupgrade.tgz`
+- `platform_copy_config()`：用 `emmc_copy_config` 把 `/tmp/sysupgrade.tgz`
   写到 overlay 起点；
-- 原先 0003 把 `nradio,c2000-max` 加进 `fit_do_upgrade` 名单的那一行**已删除**，
-  避免“显式分支 + 名单”两个事实来源。
+- 原先用于区分 SD/NAND 的 `nradio_sd_boot()` 以及本板的 `fit_do_upgrade` /
+  `fit_check_image` 分支已删除；本板只接受 SD tar。
 
 升级包由 `scripts/make-sysupgrade.sh` 生成（`make image` / `make sysupgrade`），
 用上游 `$SRC/scripts/sysupgrade-tar.sh` 保证 root 成员的 1 KiB 填充语义，再追加

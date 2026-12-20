@@ -13,7 +13,7 @@
 #include "mt7987b.dtsi"
 
 / {
-	model = "NRadio C2000-MAX";
+	model = "NRadio C2000-MAX (SD)";
 	compatible = "nradio,c2000-max", "mediatek,mt7987b", "mediatek,mt7987";
 
 	mediatek,env-part = "u-boot-env";
@@ -34,9 +34,8 @@
 	};
 
 	chosen {
-		bootargs = "console=ttyS0,115200n1 earlycon=uart8250,mmio32,0x11000000 pci=pcie_bus_perf";
+		bootargs = "console=ttyS0,115200n1 earlycon=uart8250,mmio32,0x11000000 pci=pcie_bus_perf root=PARTLABEL=rootfs rootwait rootfstype=squashfs,f2fs";
 		stdout-path = "serial0:115200n8";
-		rootdisk = <&firmware_partition>;
 		u-boot,bootconf = "config-1";
 	};
 
@@ -293,12 +292,6 @@
 				label = "FIP";
 				reg = <0x1d0000 0x100000>;
 				read-only;
-			};
-
-			firmware_partition: partition@2d0000 {
-				label = "firmware";
-				reg = <0x2d0000 0x1d30000>;
-				compatible = "denx,fit";
 			};
 		};
 	};

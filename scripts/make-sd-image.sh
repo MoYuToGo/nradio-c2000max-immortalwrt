@@ -98,7 +98,7 @@ mkdir -p "$OUT"
 LINUX_DIR=$(ls -d "$SRC"/build_dir/target-*/linux-mediatek_filogic/linux-* 2>/dev/null | head -1)
 KERNEL_IMAGE=$(ls "$SRC"/build_dir/target-*/linux-mediatek_filogic/Image 2>/dev/null | head -1)
 TARGET_ROOT=$(ls -d "$SRC"/build_dir/target-*/root-mediatek 2>/dev/null | head -1)
-DTS="$SRC/target/linux/mediatek/dts/mt7987a-nradio-c2000-max-sd.dts"
+DTS="$SRC/target/linux/mediatek/dts/mt7987a-nradio-c2000-max.dts"
 
 [ -n "$LINUX_DIR" ] || die "kernel build directory missing under $SRC/build_dir"
 [ -n "$KERNEL_IMAGE" ] && [ -f "$KERNEL_IMAGE" ] || die "kernel Image missing"
@@ -207,9 +207,9 @@ python3 "$REPO_DIR/sd/pack-sd-image.py" \
 	--out "$OUT/$IMG_NAME"
 
 # ------------------------------------------------------- 7. sysupgrade tar
-# The SD system upgrades itself with a tar (emmc_upgrade_tar); the NAND
-# sysupgrade.itb must never be used on the card.  SYSUPGRADE=0 skips it and
-# `make sysupgrade` can build it later from the same artifacts.
+# The SD system upgrades itself with a tar (emmc_upgrade_tar) containing the
+# kernel FIT and rootfs.  SYSUPGRADE=0 skips it and `make sysupgrade` can build
+# it later from the same artifacts.
 if [ "$SYSUPGRADE" != 0 ]; then
 	SRC="$SRC" OUT="$OUT" LABEL="$LABEL" IMG_NAME="$IMG_NAME" \
 		"$REPO_DIR/scripts/make-sysupgrade.sh"

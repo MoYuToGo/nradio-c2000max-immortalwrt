@@ -58,7 +58,7 @@ make ALL_KMODS=1 SIGN_KEY=key.pem # 指定 APK 签名私钥（公钥自动导出
 make KERNEL_PARTITION_SIZE=dynamic   # kernel 分区按 FIT 大小动态裁剪（最小镜像）
 make KERNEL_PARTITION_SIZE=dynamic+8M # 动态大小再加 8 MiB sysupgrade 余量
 make -j8                          # 限制并行度
-make firmware                     # 只编固件（不打包 SD 镜像）
+make firmware                     # 只编译内核和 rootfs（不打包 SD 镜像）
 make image                        # 用上次构建重新打整盘镜像 + 升级包
 make sysupgrade                   # 只用 out/ 重新打 SD 升级包（不重编）
 make image SYSUPGRADE=0           # 只打整盘镜像，跳过升级包
@@ -336,8 +336,8 @@ sysupgrade /tmp/nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar      # 保留配
 sysupgrade -n /tmp/nradio_c2000-max-SD_25.12-qmodem-sysupgrade.tar   # 重置配置
 ```
 
-- **不要**用 NAND 的 `...-squashfs-sysupgrade.itb`：它的设备树和分区布局是 SPI
-  闪存的。SD 只接受上面的 tar；FIT、坏 tar、缺成员的 tar 会被判成 74
+- 本仓库是 SD-only 构建，不再生成 NAND 的 `...-squashfs-sysupgrade.itb`。
+  SD 只接受上面的 tar；FIT、坏 tar、缺成员的 tar 会被判成 74
   （`forceable=0`，`sysupgrade -F` 也绕不过）。
 - 升级只写 `/dev/mmcblk0p2`（kernel）和 `/dev/mmcblk0p3`（rootfs），不写 SPI、
   不动 GPT。写 rootfs 前会先清 kernel 分区的 8 个扇区，中断时 U-Boot 会回退 SPI 启动。

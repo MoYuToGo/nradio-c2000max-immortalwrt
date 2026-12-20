@@ -2,7 +2,7 @@
 #
 #HELP-BEGIN
 #   make                                  firmware + SD image + sysupgrade tar (qmodem + mt76)
-#   make firmware                         firmware only
+#   make firmware                         compile kernel/rootfs only (no SD image)
 #   make image                            re-pack the SD image + tar of the last build
 #   make sysupgrade                       build only the SD sysupgrade tar from out/
 #   make prepare                          resolve + verify the variant, stop before compiling

@@ -59,7 +59,7 @@ GPT 里缺 `u-boot-env` 条目。SPI U-Boot 读完 kernel FIT 后会按内置 DT
 
 **启动日志停在 `clk: Disabling unused clocks`，随后串口无输出**
 通常是 `uart0` 没有启用：8250 驱动不绑定，系统只剩 earlycon；`clk_disable_unused()`
-会关闭无人认领的 UART0 时钟。本仓库的两份 DTS 已启用 `&uart0`
+会关闭无人认领的 UART0 时钟。本仓库的 DTS 已启用 `&uart0`
 （`pinctrl-0 = <&uart0_pins>`、`status = "okay"`）。旧版本曾用 bootargs 里的
 `clk_ignore_unused` 绕开这个问题，现在不需要它。
 
@@ -99,13 +99,13 @@ squashfs 必须用 `-comp xz -b 262144 -no-xattrs -all-root` 生成。
 适配的镜像；之后 `sysupgrade -T` 返回 0 再真正升级。
 
 **`Image check failed` / `Invalid image type`**
-- 用错了包：SD 只接受 `...-sysupgrade.tar`；NAND 的
-  `...-squashfs-sysupgrade.itb` 会被 `platform_check_image` 判 74
+- 用错了包：SD 只接受 `...-sysupgrade.tar`；本仓库不再生成 NAND 的
+  `.itb`，FIT 等非 tar 包会被 `platform_check_image` 判 74
   （`forceable=0`，`sysupgrade -F` 也不放行）；
 - tar 缺 `CONTROL`/`kernel`/`root` 成员，或 root 不是 64 KiB 对齐
   （旧脚本/手工打的包），同样 74。
 
-**`kernel (... bytes) does not fit in p5 (...)`**
+**`kernel (... bytes) does not fit in the kernel partition (...)`**
 整盘镜像的 kernel 分区大小在首次写卡时就固定在 GPT 里，`sysupgrade` 不改 GPT。
 如果当时用 `KERNEL_PARTITION_SIZE=dynamic` 做了极限裁剪，后续内核变大就可能装不下。
 用默认 32M 或 `dynamic+8M` 等带余量的配置重新整盘写卡；只改升级包没有用。
