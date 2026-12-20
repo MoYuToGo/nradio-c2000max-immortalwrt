@@ -1,0 +1,25 @@
+--- a/feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/leds.js
++++ b/feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/leds.js
+@@ -125,9 +125,6 @@
+ 			}
+ 		};
+ 
+-		o = s.option(form.Value, 'interval', _('Interval'), _('milliseconds'));
+-		o.placeholder = '50';
+-
+ 		return m.render();
+ 	}
+ });
+--- a/feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/led-trigger/netdev.js
++++ b/feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/led-trigger/netdev.js
+@@ -32,5 +32,10 @@
+ 		o.value('full_duplex', _('Full Duplex'));
+ 		o.value('tx', _('Transmit'));
+ 		o.value('rx', _('Receive'));
++
++		o = s.option(form.Value, 'interval', _('Interval'), _('milliseconds'));
++		o.placeholder = '50';
++		o.modalonly = true;
++		o.depends('trigger', 'netdev');
+ 	}
+ });

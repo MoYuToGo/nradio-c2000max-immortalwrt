@@ -397,7 +397,7 @@ dts/wifi-mt76.dtsi             Wi-Fi 变体片段：pcie@0,0 下的驱动节点
 overlay/base/                  所有变体共用的 rootfs 覆盖层
 overlay/modem/<id>/            蜂窝栈叠加（simple 的 5g-up 脚本与 WAN 默认项）
 overlay/wifi/<id>/             Wi-Fi 栈叠加（mt76 的 /etc/config/wireless）
-patches/                       板级补丁：设备注册、board.d、platform.sh
+patches/                       板级补丁：设备注册、board.d、platform.sh、LED 页面修正
 patches/<轴>/<id>/             变体补丁（hw/pwmfan 的风扇 DTS、modem/<id> 的切卡补丁）
 kconf/<轴>/<id>.config         变体需要的目标内核 config 片段（尚未使用）
 sd/sd-kernel.its.in            kernel FIT 模板

@@ -456,6 +456,14 @@ C2000-MAX 的 LED 改由 OpenWrt 标准 LED 配置 + `qmodem` 应用型 trigger 
 指示。旧 LED 脚本依赖的 `wget-ssl` 已经从 `qmodem.config`
 移除，`0002-led-internet-check-url.patch` 也一并删除。
 
+标准 LED 页面还有一个上游界面问题：`interval`（间隔）是基础表单字段，任何 trigger
+下都会显示，但 `/etc/init.d/led` 只在 `netdev` 分支且配置了 `dev` 时才把它写入 LED
+的 `interval` 属性；`timer` 触发器实际使用的是 `delayon`/`delayoff`。因此只配置
+`interval` 不会让 LED 在 `default-on` 等触发器下开始闪烁。
+`patches/0004-luci-hide-led-interval-outside-netdev.patch` 把它从基础字段移到
+`led-trigger/netdev.js` 的 trigger 表单（`modalonly`），LED 列表不再出现“间隔”列；
+只有触发器为 `netdev` 时，编辑/添加弹窗才显示该字段，避免误把它当作定时闪烁周期。
+
 **luci-app-mt5700**（`mt5700` 方案）来自 `github.com/LianXia233/luci-app-mt5700`，
 提交固定在 `configs/variants/modem/mt5700.feed`。GPL-3.0，前端是 LuCI JS，后端是同仓库
 `src/rust/` 编译出的 `at-webserver-rust`。它同样只用主线 USB 串口/NCM 驱动，
