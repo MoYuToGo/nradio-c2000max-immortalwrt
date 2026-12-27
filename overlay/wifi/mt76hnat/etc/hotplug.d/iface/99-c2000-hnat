@@ -1,0 +1,18 @@
+#!/bin/sh
+# HNAT variant: the PPD receive device must exist, be up and be a member of
+# br-lan.  netifd on this release does not create a "dummy"-typed UCI device,
+# so create it after the LAN bridge comes up.
+[ "$ACTION" = "ifup" ] || exit 0
+
+case "$INTERFACE" in
+lan|br-lan) ;;
+*) exit 0 ;;
+esac
+
+command -v modprobe >/dev/null 2>&1 && modprobe dummy 2>/dev/null
+
+ip link show rxppd >/dev/null 2>&1 || ip link add rxppd type dummy
+ip link set rxppd master br-lan 2>/dev/null
+ip link set rxppd up
+
+exit 0

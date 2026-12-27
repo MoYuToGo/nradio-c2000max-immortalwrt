@@ -1,0 +1,8 @@
+#!/bin/sh
+# Derive the per-unit Wi-Fi BSSIDs from the SPI bdinfo fac_mac on first
+# boot.  Runs after 99-c2000-network (numeric/alphabetic uci-defaults
+# order), which sets up the LAN interface and the global identity.
+. /lib/functions/c2000-identity.sh
+
+c2000_identity_apply_wireless || c2000_identity_log "failed to apply wireless identity"
+exit 0

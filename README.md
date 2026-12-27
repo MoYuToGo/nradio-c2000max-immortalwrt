@@ -51,6 +51,7 @@ make variants                     # 列出三个轴上可用的变体
 make MODEM_MANAGER=mt5700         # 换蜂窝栈：luci-app-mt5700
 make MODEM_MANAGER=5gmodem        # 换蜂窝栈：luci-app-5gmodem
 make MODEM_MANAGER=simple         # 换蜂窝栈：旧的 5g-up 脚本
+make WIFI=mt76hnat                # 主线 mt76 + 厂商 HNAT（USB WAN 硬件 NAT）
 make PWM_FAN=1                    # 启用可选 PWM 风扇后再构建
 make MODEM_MANAGER=simple PWM_FAN=1   # 变量可以自由组合
 make ALL_KMODS=1                  # 额外编译全部 kmod，并打包签名后的 kmods 源
@@ -90,13 +91,14 @@ kernel 分区变小，后面的 rootfs 起始位置随之前移，整盘镜像�
 | 轴 | 变量 | 取值 | 默认 |
 |---|---|---|---|
 | 蜂窝管理栈 | `MODEM_MANAGER=` | `qmodem` / `mt5700` / `5gmodem` / `simple` | `qmodem` |
-| Wi-Fi 驱动栈 | `WIFI=` | `mt76`（主线）；私有驱动变体尚未接入 | `mt76` |
+| Wi-Fi 驱动栈 | `WIFI=` | `mt76`（主线）；`mt76hnat`（主线 mt76 + 厂商 HNAT）；私有驱动变体尚未接入 | `mt76` |
 | 风扇 | `PWM_FAN=1` | `0` / `1` | `0` |
 
 同一个轴上的变体**互斥**，一次构建只会装一套：`build.sh` 会把未选中变体的包
 全部写成 `# ... is not set`，`defconfig` 之后再**正向校验**（选中的包必须都在）
-和**负向校验**（其它变体的包必须都不在）。互斥符号由变体目录自动生成，
-不需要手工维护，也不会因为漏写一行而静默串味。
+和**负向校验**（其它变体独有的包必须都不在）。`wifi/mt76hnat` 会在自己声明中
+再次列出 `mt76` 的驱动包，选中变体自己声明的共享包不算串味。互斥符号由变体
+目录自动生成，不需要手工维护，也不会因为漏写一行而静默串味。
 
 | `MODEM_MANAGER=` | 软件包 | 来源 | 说明 |
 |---|---|---|---|
@@ -395,12 +397,14 @@ configs/variants/<轴>/<id>.config   变体的包选择；文件存在即该变�
 configs/variants/<轴>/<id>.feed     变体的三方源 / 单包 / 工具链规则
 dts/                           板级设备树（真实文件，不再放在补丁里）
 dts/wifi-mt76.dtsi             Wi-Fi 变体片段：pcie@0,0 下的驱动节点
+dts/wifi-mt76hnat.dtsi         Wi-Fi 变体片段（与 mt76 相同；mt76hnat 变体）
 overlay/base/                  所有变体共用的 rootfs 覆盖层
 overlay/modem/<id>/            蜂窝栈叠加（simple 的 5g-up 脚本与 WAN 默认项）
-overlay/wifi/<id>/             Wi-Fi 栈叠加（mt76 的 /etc/config/wireless）
+overlay/wifi/<id>/             Wi-Fi 栈叠加（mt76 的 /etc/config/wireless；mt76hnat 另加 rxppd/模块/sysctl/hotplug）
 patches/                       板级补丁：设备注册、board.d、platform.sh、LED 页面修正
 patches/<轴>/<id>/             变体补丁（hw/pwmfan 的风扇 DTS、modem/<id> 的切卡补丁）
-kconf/<轴>/<id>.config         变体需要的目标内核 config 片段（尚未使用）
+kconf/<轴>/<id>.config         变体需要的目标内核 config 片段
+srcoverlay/<轴>/<id>/          变体新增/复制的源码树文件（内核补丁、files-6.12 源码）
 sd/sd-kernel.its.in            kernel FIT 模板
 sd/pack-sd-image.py            镜像打包脚本（生成保护性 MBR + 3 分区 GPT）
 scripts/build.sh               构建流水线（轴解析 / 补丁回滚 / 校验 / 编译）

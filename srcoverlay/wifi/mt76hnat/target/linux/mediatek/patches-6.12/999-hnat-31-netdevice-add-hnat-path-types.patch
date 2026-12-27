@@ -1,0 +1,13 @@
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -840,6 +840,10 @@
+ 	DEV_PATH_BRIDGE,
+ 	DEV_PATH_PPPOE,
+ 	DEV_PATH_DSA,
++	DEV_PATH_MACVLAN,
++	DEV_PATH_DSLITE,
++	DEV_PATH_6RD,
++	DEV_PATH_TNL,
+ 	DEV_PATH_MTK_WDMA,
+ };
+ 

@@ -1,0 +1,15 @@
+#!/bin/sh
+# HNAT variant: MediaTek's hardware NAT for external (USB) WAN uses the
+# frame-engine ping-pong path.  The driver redirects ping-pong packets to
+# the "rxppd" receive device, which must be up and bridged to the LAN.
+uci -q batch <<-EOT
+	delete network.rxppd
+	set network.rxppd=device
+	set network.rxppd.name='rxppd'
+	set network.rxppd.type='dummy'
+	del_list network.brlan.ports='rxppd'
+	add_list network.brlan.ports='rxppd'
+	commit network
+EOT
+
+exit 0

@@ -1,0 +1,310 @@
+diff --git a/drivers/net/ethernet/mediatek/Kconfig b/drivers/net/ethernet/mediatek/Kconfig
+index 6f35d4f7c..0321b2009 100644
+--- a/drivers/net/ethernet/mediatek/Kconfig
++++ b/drivers/net/ethernet/mediatek/Kconfig
+@@ -32,4 +32,28 @@ config NET_MEDIATEK_STAR_EMAC
+ 	  This driver supports the ethernet MAC IP first used on
+ 	  MediaTek MT85** SoCs.
+ 
++config MEDIATEK_NETSYS_V2
++	tristate "MediaTek Ethernet NETSYS V2 support"
++	depends on ARCH_MEDIATEK && NET_MEDIATEK_SOC
++	help
++	  This option enables the MediaTek NETSYS V2 register layout
++	  used by the vendor HNAT driver.
++
++config MEDIATEK_NETSYS_V3
++	tristate "MediaTek Ethernet NETSYS V3 support"
++	depends on ARCH_MEDIATEK && NET_MEDIATEK_SOC
++	help
++	  This option enables the MediaTek NETSYS V3/V3.1 register
++	  layout used by the vendor HNAT driver.
++
++config NET_MEDIATEK_HNAT
++	tristate "MediaTek HW NAT support"
++	depends on NET_MEDIATEK_SOC && NF_CONNTRACK && NF_NAT
++	help
++	  This driver supports the hardware Network Address Translation
++	  engine in the MediaTek MT7988/MT7987/MT7986/MT2701/MT7622/
++	  MT7629/MT7621 chipset family.  It replaces the mainline
++	  mtk_ppe offload path and also supports external devices such
++	  as USB modems through the frame-engine ping-pong mechanism.
++
+ endif #NET_VENDOR_MEDIATEK
+diff --git a/drivers/net/ethernet/mediatek/Makefile b/drivers/net/ethernet/mediatek/Makefile
+index 03e008fbc..73e64604e 100644
+--- a/drivers/net/ethernet/mediatek/Makefile
++++ b/drivers/net/ethernet/mediatek/Makefile
+@@ -11,3 +11,4 @@ mtk_eth-$(CONFIG_NET_MEDIATEK_SOC_WED) += mtk_wed_debugfs.o
+ endif
+ obj-$(CONFIG_NET_MEDIATEK_SOC_WED) += mtk_wed_ops.o
+ obj-$(CONFIG_NET_MEDIATEK_STAR_EMAC) += mtk_star_emac.o
++obj-$(CONFIG_NET_MEDIATEK_HNAT) += mtk_hnat/
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index 7936ecc20..a029d3ca5 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -37,10 +37,23 @@
+ #include "mtk_eth_soc.h"
+ #include "mtk_wed.h"
+ 
++#if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
++#include "mtk_hnat/nf_hnat_mtk.h"
++#endif
++
+ static int mtk_msg_level = -1;
+ module_param_named(msg_level, mtk_msg_level, int, 0);
+ MODULE_PARM_DESC(msg_level, "Message level (-1=defaults,0=none,...,16=all)");
+ 
++#if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
++/* The HNAT driver redirects PPE ping-pong packets to this netdev (usually
++ * the "rxppd" dummy attached to the LAN bridge).  It lives here because the
++ * mainline ethernet driver is built-in while mtkhnat can be a module.
++ */
++struct net_device *g_rx_ppdev;
++EXPORT_SYMBOL(g_rx_ppdev);
++#endif
++
+ #define MTK_ETHTOOL_STAT(x) { #x, \
+ 			      offsetof(struct mtk_hw_stats, x) / sizeof(u64) }
+ 
+@@ -1825,6 +1838,19 @@ static int mtk_tx_map(struct sk_buff *skb, struct net_device *dev,
+ 	state.tx_buf->type = MTK_TYPE_SKB;
+ 	state.tx_buf->data = skb;
+ 
++#if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
++	/* HNAT ping-pong: a packet queued by do_hnat_ext_to_ge() carries the
++	 * skb magic 0x78681415 and must enter PPE0 instead of going out the
++	 * physical GMAC.  The forward-port field lives in the first QDMA
++	 * descriptor.
++	 */
++	if (HNAT_SKB_CB2(skb)->magic == 0x78681415 &&
++	    MTK_HAS_CAPS(soc->caps, MTK_QDMA)) {
++		itxd->txd4 &= ~(TX_DMA_FPORT_MASK_V2 << TX_DMA_FPORT_SHIFT_V2);
++		itxd->txd4 |= PSE_PPE0_PORT << TX_DMA_FPORT_SHIFT_V2;
++	}
++#endif
++
+ 	netdev_tx_sent_queue(txq, skb->len);
+ 	skb_tx_timestamp(skb);
+ 
+@@ -2410,12 +2436,21 @@ static int mtk_poll_rx(struct napi_struct *napi, int budget,
+ 	int done = 0, bytes = 0;
+ 	dma_addr_t dma_addr = DMA_MAPPING_ERROR;
+ 	int ppe_idx = 0;
++#if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
++	struct net_device *rx_ppdev;
++
++	rx_ppdev = READ_ONCE(g_rx_ppdev);
++#endif
+ 
+ 	while (done < budget) {
+ 		unsigned int pktlen, *rxdcsum;
+ 		struct net_device *netdev;
+ 		u32 hash, reason;
++		u32 sport = 0;
+ 		int mac = 0;
++#if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
++		bool to_ppd = false;
++#endif
+ 
+ 		ring = mtk_get_rx_ring(eth);
+ 		if (unlikely(!ring))
+@@ -2430,12 +2465,12 @@ static int mtk_poll_rx(struct napi_struct *napi, int budget,
+ 
+ 		/* find out which mac the packet come from. values start at 1 */
+ 		if (mtk_is_netsys_v3_or_greater(eth)) {
+-			u32 val = RX_DMA_GET_SPORT_V2(trxd.rxd5);
++			sport = RX_DMA_GET_SPORT_V2(trxd.rxd5);
+ 
+-			switch (val) {
++			switch (sport) {
+ 			case PSE_GDM1_PORT:
+ 			case PSE_GDM2_PORT:
+-				mac = val - 1;
++				mac = sport - 1;
+ 				break;
+ 			case PSE_GDM3_PORT:
+ 				mac = MTK_GMAC3_ID;
+@@ -2445,8 +2480,19 @@ static int mtk_poll_rx(struct napi_struct *napi, int budget,
+ 			}
+ 		} else if (!MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7628) &&
+ 			   !(trxd.rxd4 & RX_DMA_SPECIAL_TAG)) {
+-			mac = RX_DMA_GET_SPORT(trxd.rxd4) - 1;
++			sport = RX_DMA_GET_SPORT(trxd.rxd4);
++			mac = sport - 1;
++		}
++
++#if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
++		if (unlikely(sport == PSE_QDMA_TX_PORT)) {
++			if (unlikely(!rx_ppdev))
++				goto release_desc;
++
++			mac = PSE_GDM1_PORT - 1;
++			to_ppd = true;
+ 		}
++#endif
+ 
+ 		if (unlikely(mac < 0 || mac >= MTK_MAX_DEVS ||
+ 			     !eth->netdev[mac]))
+@@ -2564,6 +2610,34 @@ static int mtk_poll_rx(struct napi_struct *napi, int budget,
+ 			skb_checksum_none_assert(skb);
+ 		skb->protocol = eth_type_trans(skb, netdev);
+ 
++#if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
++		if (likely(skb_headroom(skb) >= FOE_INFO_LEN)) {
++			if (mtk_is_netsys_v3_or_greater(eth))
++				*(u32 *)(skb->head) = trxd.rxd5;
++			else
++				*(u32 *)(skb->head) = trxd.rxd4;
++
++			skb_hnat_alg(skb) = 0;
++			skb_hnat_filled(skb) = 0;
++			skb_hnat_set_cdrt(skb, 0);
++			skb_hnat_magic_tag(skb) = HNAT_MAGIC_TAG;
++			skb_hnat_set_tops(skb, 0);
++			skb_hnat_set_is_decap(skb, 0);
++			skb_hnat_set_is_decrypt(skb, 0);
++			skb_hnat_set_is_pppoe(skb, 0);
++			skb_hnat_set_ppe_id(skb, ppe_idx);
++
++			if (skb_hnat_reason(skb) == HIT_BIND_FORCE_TO_CPU) {
++				skb->pkt_type = PACKET_HOST;
++				if (likely(rx_ppdev) &&
++				    (skb_hnat_sport(skb) == PSE_WDMA0_PORT ||
++				     skb_hnat_sport(skb) == PSE_WDMA1_PORT ||
++				     skb_hnat_sport(skb) == PSE_WDMA2_PORT))
++					to_ppd = true;
++			}
++		}
++#endif
++
+ 		/* When using VLAN untagging in combination with DSA, the
+ 		 * hardware treats the MTK special tag as a VLAN and untags it.
+ 		 */
+@@ -2576,8 +2650,17 @@ static int mtk_poll_rx(struct napi_struct *napi, int budget,
+ 				skb_dst_set_noref(skb, &eth->dsa_meta[port]->dst);
+ 		}
+ 
++#if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ 		if (reason == MTK_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
+ 			mtk_ppe_check_skb(eth->ppe[ppe_idx], skb, hash);
++#endif
++
++#if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
++		if (unlikely(to_ppd)) {
++			skb->dev = rx_ppdev;
++			skb->protocol = eth_hdr(skb)->h_proto;
++		}
++#endif
+ 
+ 		skb_record_rx_queue(skb, 0);
+ 		napi_gro_receive(napi, skb);
+@@ -3851,8 +3934,10 @@ static int mtk_open(struct net_device *dev)
+ 			return err;
+ 		}
+ 
++#if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ 		for (i = 0; i < ARRAY_SIZE(eth->ppe); i++)
+ 			mtk_ppe_start(eth->ppe[i]);
++#endif
+ 
+ 		for (i = 0; i < MTK_MAX_DEVS; i++) {
+ 			if (!eth->netdev[i])
+@@ -3876,8 +3961,10 @@ static int mtk_open(struct net_device *dev)
+ 		}
+ 
+ 		mtu = mtk_max_gmac_mtu(eth);
++#if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ 		for (i = 0; i < ARRAY_SIZE(eth->ppe); i++)
+ 			mtk_ppe_update_mtu(eth->ppe[i], mtu);
++#endif
+ 
+ 		napi_enable(&eth->tx_napi);
+ 		napi_enable(&eth->rx_napi);
+@@ -3980,8 +4067,10 @@ static int mtk_stop(struct net_device *dev)
+ 
+ 	mtk_dma_free(eth);
+ 
++#if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ 	for (i = 0; i < ARRAY_SIZE(eth->ppe); i++)
+ 		mtk_ppe_stop(eth->ppe[i]);
++#endif
+ 
+ 	if (mac->pextp)
+ 		phy_power_off(mac->pextp);
+@@ -4650,8 +4739,10 @@ static int mtk_change_mtu(struct net_device *dev, int new_mtu)
+ 	WRITE_ONCE(dev->mtu, new_mtu);
+ 
+ 	max_mtu = mtk_max_gmac_mtu(eth);
++#if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ 	for (i = 0; i < ARRAY_SIZE(eth->ppe); i++)
+ 		mtk_ppe_update_mtu(eth->ppe[i], max_mtu);
++#endif
+ 
+ 	return 0;
+ }
+@@ -4690,8 +4781,10 @@ static void mtk_prepare_for_reset(struct mtk_eth *eth)
+ 	}
+ 
+ 	/* adjust PPE configurations to prepare for reset */
++#if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ 	for (i = 0; i < ARRAY_SIZE(eth->ppe); i++)
+ 		mtk_ppe_prepare_reset(eth->ppe[i]);
++#endif
+ 
+ 	/* disable NETSYS interrupts */
+ 	mtk_w32(eth, 0, MTK_FE_INT_ENABLE);
+@@ -5699,6 +5792,7 @@ static int mtk_probe(struct platform_device *pdev)
+ 			goto err_free_dev;
+ 	}
+ 
++#if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ 	if (eth->soc->offload_version) {
+ 		u8 ppe_num = eth->soc->ppe_num;
+ 
+@@ -5719,6 +5813,7 @@ static int mtk_probe(struct platform_device *pdev)
+ 				goto err_deinit_ppe;
+ 		}
+ 	}
++#endif
+ 
+ 	/* we run 2 devices on the same DMA ring so we need a dummy device
+ 	 * for NAPI to work. Allocate it before registering the netdevs so a
+@@ -5760,7 +5855,9 @@ static int mtk_probe(struct platform_device *pdev)
+ 
+ err_unreg_netdev:
+ 	mtk_unreg_dev(eth);
++#if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ err_deinit_ppe:
++#endif
+ 	/* A netdev opened while probe was still registering can have queued
+ 	 * the frame-engine reset worker, which takes rtnl and drives the
+ 	 * hardware; cancel it before anything below is torn down.
+@@ -5771,7 +5868,9 @@ static int mtk_probe(struct platform_device *pdev)
+ 		netif_napi_del(&eth->rx_napi);
+ 		free_netdev(eth->dummy_dev);
+ 	}
++#if !defined(CONFIG_NET_MEDIATEK_HNAT) && !defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ 	mtk_ppe_deinit(eth);
++#endif
+ 	mtk_mdio_cleanup(eth);
+ err_free_dev:
+ 	mtk_free_dev(eth);
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.h b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+index 15b5dd6f5..77ebdcb72 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+@@ -106,6 +106,12 @@
+ /* Frame Engine Interrupt Grouping Register */
+ #define MTK_FE_INT_GRP		0x20
+ 
++/* Frame Engine Interrupt Status 2 Register */
++#define MTK_FE_INT_STATUS2	0x28
++#define MTK_FE_INT_ENABLE2	0x2c
++#define MTK_FE_INT2_PPE0_FLOW_CHK	BIT(28)
++#define MTK_FE_INT2_PPE1_FLOW_CHK	BIT(29)
++
+ /* CDMP Ingress Control Register */
+ #define MTK_CDMQ_IG_CTRL	0x1400
+ #define MTK_CDMQ_STAG_EN	BIT(0)

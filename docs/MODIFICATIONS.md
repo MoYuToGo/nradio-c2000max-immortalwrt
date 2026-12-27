@@ -68,8 +68,9 @@ DTS 末尾 `#include` 它）。这样换驱动只换一个片段文件，不需�
 2. 把同轴**未选中**变体的每个 `CONFIG_*=y` 自动写成 `# ... is not set`；
 3. 追加各轴选中变体的 `.config`；
 4. `make defconfig`；
-5. **正向校验**（选中的包必须都在 `.config` 里）+ **负向校验**（其它变体的包
-   必须都不在），任一失败就中止。
+5. **正向校验**（选中的包必须都在 `.config` 里）+ **负向校验**（其它变体独有的包
+   必须都不在），任一失败就中止。`wifi/mt76hnat` 会再次声明 `wifi/mt76` 的驱动包，
+   这类由**选中变体自己声明**的共享包不算串味。
 
 互斥符号是生成的，不再手写，因此新增变体不会因为漏写一行而静默串味。
 `kmod-mt7996e` / `kmod-mt7990-firmware` 也**不在** `DEVICE_PACKAGES` 里
@@ -78,6 +79,11 @@ DTS 末尾 `#include` 它）。这样换驱动只换一个片段文件，不需�
 
 轴的完整规则、以及接入私有 Wi-Fi 驱动要加哪些文件，见
 [`VARIANTS.md`](VARIANTS.md)。
+
+变体的目标内核补丁和 `target/linux/.../files-6.12/` 源码用
+`srcoverlay/<轴>/<id>/` 放入源码树（只允许新文件，清单见
+`$SRC/.board-sourcefiles`，切换变体/`make reset-src` 时自动删除）。`mt76hnat`
+的 HNAT 驱动就是这样加入的。
 
 ### 1.4 蜂窝管理方案（`MODEM_MANAGER=` 轴，互斥）
 
@@ -158,16 +164,37 @@ CI 每个变体在构建时各自生成一把临时密钥（生成后立即 `add
 
 ---
 
-## 2. 内核：没有新增补丁
+## 2. 内核：默认变体不加补丁，`wifi/mt76hnat` 带入厂商 HNAT
+
+默认变体（`WIFI=mt76`）在基线 `8ad73ba` 上的补丁计数：
 
 | 目录 | 补丁数 | 与 upstream `8ad73ba` 的差异 |
 |---|---|---|
-| `target/linux/mediatek/patches-6.12` | 155 | 0 |
-| `target/linux/generic/pending-6.12` | 151 | 0 |
-| `target/linux/generic/backport-6.12` | 286 | 0 |
+| `target/linux/mediatek/patches-6.12` | 154 | 0 |
+| `target/linux/generic/pending-6.12` | 153 | 0 |
+| `target/linux/generic/backport-6.12` | 281 | 0 |
+| `target/linux/generic/hack-6.12` | 60 | 0 |
 
 Wi-Fi 的 `mt7996e` 来自 OpenWrt 的 **mt76 软件包**（`2026.03.19~39c960c3`），
 mac80211/cfg80211 来自 backports **6.18.55**，都不产生内核树补丁。
+
+`WIFI=mt76hnat` 通过 `srcoverlay/wifi/mt76hnat/` 额外加入（切回默认变体时删除）：
+
+| 内容 | 数量 | 说明 |
+|---|---:|---|
+| `target/linux/mediatek/patches-6.12/999-hnat-*.patch` | 12 | 厂商 HNAT：`nf_flow_table`/VLAN/bridge/DSA/隧道虚拟口解析、PPE 中断寄存器、IPv6 skb head 扩展、统计回调、mtk_eth_soc 集成、RX 中断共享 |
+| `target/linux/mediatek/files-6.12/.../mtk_hnat/` | 11 | `mtkhnat.ko` 源码（`hnat.c`、`hnat_nf_hook.c`、`hnat_debugfs.c`、`hnat_mcast.c`、`hnat_stag.c`、`hnat_api.c` 及头文件） |
+| `target/linux/mediatek/files-6.12/.../mtk_eth_{dbg,reset}.h` | 2 | 主线没有 BSP 的 debugfs/SER 头，提供最小兼容定义 |
+| `target/linux/mediatek/files-6.12/include/net/ra_nat.h` | 1 | `hnat-12`（skb head 扩展）需要的 `FOE_INFO_LEN`，主线没有厂商私有头 |
+| `package/kernel/linux/modules/netdevices.mk` | 1 个变体补丁 | 新增 `KernelPackage/mediatek_hnat`，依赖 `kmod-nf-conntrack`、`kmod-nf-nat`、`kmod-nf-flow` |
+| `kconf/wifi/mt76hnat.config` | 1 | 目标内核启用 `CONFIG_MEDIATEK_NETSYS_V3=y`、conntrack zones |
+
+HNAT 源码相对 feed 的改动（主线适配，而非直接照搬）：去掉 `-Werror`、用主线
+`mtk_soc_data`/`mtk_mac` 可用的字段代替 BSP 私有字段、引入 `mtketh-rx-ppd` 与
+`ext-devices-prefix`、USB WAN 入口打标、PPD 接收重定向和发送旁路、bridge FDB
+误判修正；另加 conntrack 方向/本机判断与 BIND 状态位（未绑定流回落正常
+协议栈）、`bridge-nf-call-iptables=1`/`ip6tables=1` 的桥接绑定路径、以及
+`rxppd` 启动 hotplug。详见 [`HNAT.md`](HNAT.md)。
 
 ---
 
@@ -179,6 +206,7 @@ mac80211/cfg80211 来自 backports **6.18.55**，都不产生内核树补丁。
 | `&gmac0` | `disabled` | 板上没有第二个 PHY（Airoha EN8811H 不存在） |
 | `&gmac1` | `phy-mode="internal"`、`phy15` | 唯一的 2.5G 口 = `eth0` |
 | `&gmac2` | `disabled` | HNAT 虚拟口不用 |
+| `hnat@15100000` | `compatible="mediatek,mtk-hnat_v5"`、`mtketh-wan="none"`、`mtketh-lan="eth0"`、`mtketh-lan2="none"`、`mtketh-ppd="eth0"`、`mtketh-rx-ppd="rxppd"`、`mtketh-max-gmac=<3>`、`mtketh-ppe-num=<2>`、`ext-devices-prefix="wwan","usb","eth"` | 仅 `WIFI=mt76hnat` 会绑定驱动；默认变体没有匹配驱动，节点无副作用。`mtketh-wan` 不写 USB 的 `eth1`（否则会被当成 GMAC WAN 分支），`mtketh-lan2` 也无对应接口；USB WAN 走 ext/PPD 路径，`rxppd` 由 `overlay/wifi/mt76hnat/etc/uci-defaults/99-c2000-zz-hnat` 声明并由 `etc/hotplug.d/iface/99-c2000-hnat` 在 LAN `ifup` 时实际创建、加入 `br-lan` |
 | `&pcie0` | `pinctrl-0=<&pcie0_pins>`、`reset-gpios=<&pio 38 ...>` | Wi-Fi 芯片 PERST#（属性名待修：本内核读 `wifi-reset-gpios`，见 `HARDWARE.md`） |
 | `&pcie0` 时钟 | **5 个**：`pl_250m`、`tl_26m`、`peri_26m`、`top_133m`、**`pextp_clk`** | 关键 |
 | `mt7990@0,0` | `nvmem-cells=<&eeprom_factory_0>` | 使用板上校准数据 |
@@ -508,7 +536,9 @@ ModemManager 与 `qmi-utils`/`mbim-utils`/`sms-tool`/`adb`/`usb-modeswitch`
 - 没有使用任何**闭源 Wi-Fi 驱动**（`mt_wifi.ko` / `mt7993.ko` / `mtk_pci.ko` 均未使用）；
   私有 Wi-Fi 栈只是预留了 `wifi/mtk` 这个轴位，**尚未接入**，接入清单见
   [`VARIANTS.md`](VARIANTS.md) §7；
-- 没有新增内核补丁（只把主线已有的 kmod 打开；四套蜂窝方案用的也都是主线驱动）；
+- 默认变体没有新增内核补丁（只把主线已有的 kmod 打开；四套蜂窝方案用的也都是
+  主线驱动）。`WIFI=mt76hnat` 的厂商 HNAT 内核补丁、`mtk_hnat` 源码与兼容头只在
+  选中该变体时由 `srcoverlay/` 加入，默认变体构建时会删除；
 - 没有改 U-Boot 环境变量（`boot_from_sd` 是原有设置）；
 - 没有改 fstools/`rootdisk`，也没有给 SD DTS 加 `rootdisk` 节点
   （GPT 分区没有 `of_node`，SPI 侧也没有 `firmware` mtd，那条路走不通）；SD 的 GPT 布局由

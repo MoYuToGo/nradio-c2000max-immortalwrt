@@ -10,6 +10,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
 #include "mt7987b.dtsi"
 
 / {
@@ -123,6 +124,41 @@
 
 &eth {
 	status = "okay";
+};
+
+/*
+ * MediaTek vendor HNAT (hardware NAT / PPE) for MT7987.
+ *
+ * The board has one 2.5G GMAC (eth0, the LAN port) and the cellular modem is
+ * the USB eth1 WAN.  The WAN is therefore an external ("ext") device and is
+ * reached through the frame-engine ping-pong path, which needs the rxppd
+ * receive device (created and bridged by overlay/wifi/mt76hnat).
+ */
+/ {
+	hnat: hnat@15100000 {
+		compatible = "mediatek,mtk-hnat_v5";
+		reg = <0 0x15100000 0 0x80000>;
+		interrupts = <GIC_SPI 198 IRQ_TYPE_LEVEL_HIGH>;
+		resets = <&ethsys 0>;
+		reset-names = "mtketh";
+		mtketh-soc = <&eth>;
+		/*
+		 * mtketh-wan is the GMAC WAN role.  The modem is a USB
+		 * netdev (eth1), which must be classified through the ext
+		 * device path below, not as a GMAC port.  A non-matching
+		 * name keeps IS_WAN(eth1) false.
+		 */
+		mtketh-wan = "none";
+		mtketh-lan = "eth0";
+		/* No second GMAC/LAN2 role on this board. */
+		mtketh-lan2 = "none";
+		mtketh-ppd = "eth0";
+		mtketh-rx-ppd = "rxppd";
+		mtketh-max-gmac = <3>;
+		mtketh-ppe-num = <2>;
+		ext-devices-prefix = "wwan", "usb", "eth";
+		status = "okay";
+	};
 };
 
 &gmac0 {

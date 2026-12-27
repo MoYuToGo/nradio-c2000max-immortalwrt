@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Wi-Fi child node for the mainline mt76 driver.
+ *
+ * The chip is MT7990/MT7993 (PCI 14c3:7993); mt76 drives it through the
+ * mt7996 code path.  Calibration data comes from the SPI NOR "Factory"
+ * partition (eeprom_factory_0, 0x1e00 bytes); without a valid nvmem cell
+ * mt76 silently falls back to a default EEPROM and the power tables are wrong.
+ *
+ * A vendor driver (mt_wifi7 + mt7993.ko) matches the bare PCI ID, needs no
+ * child node and reads calibration through its own e2p path, so its variant
+ * file (dts/wifi-mtk.dtsi) leaves this child out.
+ */
+
+&pcie0 {
+	pcie@0,0 {
+		reg = <0x0000 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		device_type = "pci";
+
+		mt7990@0,0 {
+			compatible = "mediatek,mt76";
+			reg = <0x0000 0 0 0 0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			nvmem-cells = <&eeprom_factory_0>;
+			nvmem-cell-names = "eeprom";
+
+			ieee80211-freq-limit = <2400000 2500000>,
+					       <5170000 5835000>;
+		};
+	};
+};

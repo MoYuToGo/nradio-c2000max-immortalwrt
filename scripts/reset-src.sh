@@ -109,6 +109,19 @@ if [ -n "$remaining" ]; then
 	fi
 fi
 
+# Variant source-tree files (srcoverlay/) are new files, not patches.
+if [ -f "$SRC/.board-sourcefiles" ]; then
+	log "removing variant source-tree files"
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		if [ -f "$SRC/$f" ]; then
+			rm -f "$SRC/$f"
+			log "  $f"
+		fi
+	done < "$SRC/.board-sourcefiles"
+	rm -f "$SRC/.board-sourcefiles"
+fi
+
 # Variant kernel config blocks are appended by build.sh, not by a patch.
 kf="$SRC/target/linux/mediatek/filogic/config-6.12"
 if [ -f "$kf" ] && grep -q '^# >>> c2000 variant ' "$kf"; then

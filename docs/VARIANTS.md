@@ -13,17 +13,18 @@
 | 轴 | 变量 | 现有变体 | 默认 | 变体目录 |
 |---|---|---|---|---|
 | 蜂窝管理栈 | `MODEM_MANAGER=` | `qmodem`、`mt5700`、`5gmodem`、`simple` | `qmodem` | `configs/variants/modem/` |
-| Wi-Fi 驱动栈 | `WIFI=` | `mt76` | `mt76` | `configs/variants/wifi/` |
+| Wi-Fi 驱动栈 | `WIFI=` | `mt76`、`mt76hnat`（mt76 + 厂商 HNAT） | `mt76` | `configs/variants/wifi/` |
 | 硬件选装 | `PWM_FAN=1` | `pwmfan` | 关 | `configs/variants/hw/` |
 
-`MODEM_MANAGER=` 与 `WIFI=` 是正交的：`4 × 2 = 8` 种组合不需要 8 份配置，也不需要
-8 个 `case` 分支。选变体**只走变量**：Makefile 里没有 `make mt5700` 这类按变体
+`MODEM_MANAGER=` 与 `WIFI=` 是正交的：`4 × 3 = 12` 种组合不需要 12 份配置，也不需要
+12 个 `case` 分支。选变体**只走变量**：Makefile 里没有 `make mt5700` 这类按变体
 命名的目标，`MODEM=` 也不是 make 变量（传了会报错并提示改用 `MODEM_MANAGER=`）。
 直接调 `scripts/build.sh` 时对应 `--modem=` / `--modem-manager=`。
 
 ```sh
 make variants                                  # 列出当前可用的变体
 make prepare MODEM_MANAGER=mt5700 WIFI=mt76    # 只解析 + 校验，不编译
+make prepare WIFI=mt76hnat                     # 主线 mt76 + 厂商 HNAT
 make WIFI=mtk                                  # wifi/mtk 还不存在 → 明确报错
 ```
 
@@ -48,6 +49,7 @@ kmod 都编出来并打包成签名 APK 源（默认关闭）。详见 [`CI.md`]
 | `overlay/<轴>/<id>/` | rootfs 覆盖层，叠加在 `overlay/base/` 之上 |
 | `patches/<轴>/<id>/*.patch` | 变体补丁，在板级补丁之后按文件名顺序应用 |
 | `kconf/<轴>/<id>.config` | 目标内核 config（`filogic/config-6.12`）片段 |
+| `srcoverlay/<轴>/<id>/` | 原样复制进 OpenWrt 源码树的**新文件**（例如内核补丁、`files-6.12/` 源码）；切换到别的变体时自动删除；目标路径已存在则报错，已有文件必须用 `patches/` 修改 |
 | `dts/wifi-<id>.dtsi` | 仅 Wi-Fi 轴：`pcie@0,0` 下的驱动节点 |
 
 `.feed` 里支持的指令：
@@ -71,10 +73,10 @@ toolchain <script>                   构建前执行，脚本 --print-env 的输
 ```
 resolve   校验每个轴的 <id> 是否存在；算出镜像标签
 feeds     feeds.conf = 固定 feed + 各轴 .feed；固定提交变化时重拉，丢掉上一套变体残留的 feed / 单包
-patches   回滚上一轮（.board-state）→ 拷贝 dts/ → 板级补丁 → 各轴补丁
+patches   回滚上一轮（.board-state / .board-sourcefiles）→ 拷贝 dts/ → 板级补丁 → 各轴补丁 → 各轴 srcoverlay 新文件
 overlay   files/ = overlay/base + 各轴 overlay；写入 /etc/c2000-variant
 config    .config = configs/config + 自动生成的互斥符号 + 各轴 .config → defconfig
-verify    正向：选中变体声明的包必须都在；负向：其它变体的包必须都不在
+verify    正向：选中变体声明的包必须都在；负向：其它变体的包必须都不在（选中变体自己声明的包除外）
 stamp     out/build-info.txt（stage / 标签 / 三个轴 / REF / .config 哈希）
 build     需要时准备变体声明的工具链，然后 make，成功后 stamp stage=build
 image     scripts/make-sd-image.sh 按标签命名并再次校验
@@ -86,9 +88,15 @@ image     scripts/make-sd-image.sh 按标签命名并再次校验
   `CONFIG_*=y` 展开成 `# ... is not set`，所以新增变体不用记得去改别人的文件。
 - **正向校验是硬性的**。符号名写错、包被依赖关系挤掉、内核包不存在，都会在
   `make prepare` 阶段报「missing」。这是为了防「构建成功但功能不在镜像里」。
+- **变体可以复用驱动包**。`wifi/mt76hnat` 在 `mt76` 的包集合上增加 HNAT 包，
+  负向校验会跳过「选中变体自己也声明了」的符号，因此不会把 mt76 的驱动包误判
+  成串味。用来看串味的仍是未选中变体独有、但被意外选中的包。
 - **补丁可回滚**。补丁是原地应用，但应用顺序记录在 `$SRC/.board-state`，下一次
   构建会逆序回滚。没有这一步，`--with-pwmfan`（或任何厂商驱动补丁）一旦应用
   就撤不回来——这正是旧实现里真实存在的 bug。
+- **整文件可回滚**。`srcoverlay/` 只允许新增源码树路径，路径清单记在
+  `$SRC/.board-sourcefiles`，下一轮构建（或 `make reset-src`）会删掉它们；已有的
+  源码树文件仍然只能通过 `patches/` 修改，避免整文件覆盖。
 - **镜像自带身份**。`/etc/c2000-variant` 记录 `label=`/`modem=`/`wifi=`/`hw=`/`ref=`，
   登录后 `cat /etc/c2000-variant` 就能确认刷的是哪套。
 
@@ -104,6 +112,7 @@ image     scripts/make-sd-image.sh 按标签命名并再次校验
 | `MODEM_MANAGER=mt5700` | `mt5700` → `...-mt5700.img` |
 | `MODEM_MANAGER=qmodem PWM_FAN=1` | `qmodem-pwmfan` → `...-qmodem-pwmfan.img` |
 | `MODEM_MANAGER=qmodem WIFI=mtk` | `qmodem-mtk` → `...-qmodem-mtk.img` |
+| `MODEM_MANAGER=qmodem WIFI=mt76hnat` | `qmodem-mt76hnat` → `...-qmodem-mt76hnat.img` |
 
 升级包 `...-sysupgrade.tar` 与镜像用同一个标签（`scripts/make-sysupgrade.sh`
 也从 `out/build-info.txt` 读标签，或用 `LABEL=` 覆盖）。**跨变体升级必须
@@ -130,6 +139,7 @@ GitHub Actions 构建四个 modem 变体（`WIFI=mt76`、无风扇），每个�
 | 位置 | 内容 | 什么时候用 |
 |---|---|---|
 | `$SRC/.board-state` | 已应用补丁的绝对路径，按应用顺序 | 每次构建开头回滚 |
+| `$SRC/.board-sourcefiles` | `srcoverlay/` 复制进来的新文件（相对路径） | 每次构建开头删除；`make reset-src` 也会删除 |
 | `$SRC/.c2000-pristine/` | 补丁**首次**应用前的原始文件 | `make reset-src` 离线恢复 |
 | `make reset-src` | 用上面两者把源码树恢复到 `REF` | 换过旧版补丁、补丁 apply 失败时 |
 
@@ -150,7 +160,9 @@ GitHub Actions 构建四个 modem 变体（`WIFI=mt76`、无风扇），每个�
    `src-git` feed 用 `feeds/<feed名>/...`，`src-pkg` 单包用 `package/<id>/...`
    （例如 `patches/modem/qmodem` 改 `feeds/qmodem/...`，`patches/modem/mt5700`
    改 `package/luci-app-mt5700/...`）；
-5. `make variants` 确认它出现，`make prepare MODEM_MANAGER=<id>` 跑一遍校验。
+5. 需要往源码树放**新文件**（例如目标内核的补丁、`files-6.12/` 驱动源码）时
+   用 `srcoverlay/<轴>/<id>/<源码树相对路径>`；它不允许覆盖已有文件；
+6. `make variants` 确认它出现，`make prepare MODEM_MANAGER=<id>` 跑一遍校验。
 
 选择变体就是用变量：`make MODEM_MANAGER=<id>`，不需要改 Makefile。
 
@@ -183,9 +195,10 @@ GitHub Actions 构建四个 modem 变体（`WIFI=mt76`、无风扇），每个�
   接入时建议把 `REF` 也写进变体约束（目前靠 `reset-src` 的报错暴露）。
 - **overlay 要分层**。现有 `overlay/base/` 里已经没有 Wi-Fi 文件，`wireless`
   在 `overlay/wifi/mt76/`，私有栈换成自己的目录即可，互不污染。
-- **文档要分栏**。`docs/HNAT.md` 现在的结论（USB WAN 下 PPE 绑不上、
-  `flow_offloading_hw=0`）是主线驱动的前提；私有 HNAT 靠
-  `ext-devices-prefix=usb/wwan/rmnet` 恰恰能绑，接入后这份文档要改成双栏结论。
+- **HNAT 已经通过 `wifi/mt76hnat` 接入**。默认 `wifi/mt76` 的结论（USB WAN 下
+  主线 PPE 绑不上、`flow_offloading_hw=0`）不变；`wifi/mt76hnat` 改用厂商
+  `mtk_hnat`，靠 `ext-devices-prefix` + PPD/rxppd 路径支持 USB WAN，详见
+  [`HNAT.md`](HNAT.md) 的双栏结论。
 
 ---
 
@@ -203,3 +216,24 @@ make image                             # 标签应为 ...-qmodem-mtk.img
 cat /etc/c2000-variant
 lsmod | grep -E 'mt_wifi|mtk_wlan|mt7993|warp|hnat'
 ```
+
+---
+
+## 9. `wifi/mt76hnat`：主线 mt76 + 厂商 HNAT
+
+这是一个完整的 Wi-Fi 轴变体，不是把 HNAT 塞进 `wifi/mt76`：
+
+| 贡献 | 位置 |
+|---|---|
+| 包选择（mt76 包 + `kmod-mediatek_hnat` + `kmod-dummy`） | `configs/variants/wifi/mt76hnat.config` |
+| Wi-Fi 节点（与 `wifi/mt76` 相同） | `dts/wifi-mt76hnat.dtsi` |
+| wireless 配置与 BSSID 脚本（从 `wifi/mt76` 复制） | `overlay/wifi/mt76hnat/` |
+| HNAT 内核补丁、兼容头、`mtk_hnat/` 源码 | `srcoverlay/wifi/mt76hnat/target/linux/mediatek/` |
+| KernelPackage 定义 | `patches/wifi/mt76hnat/0001-package-kernel-add-mtkhnat.patch` |
+| 内核 config 片段（NETSYS v3、conntrack zones） | `kconf/wifi/mt76hnat.config` |
+| `rxppd` 的 UCI 声明、模块加载、bridge-netfilter sysctl（`iptables/ip6tables=1`） | `overlay/wifi/mt76hnat/etc/` |
+| `rxppd` 的启动创建与挂桥 | `overlay/wifi/mt76hnat/etc/hotplug.d/iface/99-c2000-hnat` |
+
+`wifi/mt76hnat` 把 `wifi/mt76` 的包集合**全部再声明一遍**，因为选中
+`wifi/mt76hnat` 时 `overlay/wifi/mt76/` 和 `dts/wifi-mt76.dtsi` 不会叠加。负向
+校验已改为允许这种「选中变体自己声明的包」重叠；未选中变体独有的包仍会被拒绝。

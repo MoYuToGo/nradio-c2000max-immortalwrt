@@ -1,0 +1,28 @@
+--- a/package/kernel/linux/modules/netdevices.mk
++++ b/package/kernel/linux/modules/netdevices.mk
+@@ -2328,6 +2328,25 @@
+ $(eval $(call KernelPackage,mtk-t7xx))
+ 
+ 
++define KernelPackage/mediatek_hnat
++  SUBMENU:=$(NETWORK_DEVICES_MENU)
++  TITLE:=MediaTek HNAT module
++  DEPENDS:=@TARGET_mediatek +kmod-nf-conntrack +kmod-nf-nat +kmod-nf-flow
++  KCONFIG:= \
++	CONFIG_BRIDGE_NETFILTER=y \
++	CONFIG_NETFILTER_FAMILY_BRIDGE=y \
++	CONFIG_NET_MEDIATEK_HNAT=m
++  FILES:= \
++	$(LINUX_DIR)/drivers/net/ethernet/mediatek/mtk_hnat/mtkhnat.ko
++endef
++
++define KernelPackage/mediatek_hnat/description
++  Kernel modules for MediaTek hardware NAT offloading
++endef
++
++$(eval $(call KernelPackage,mediatek_hnat))
++
++
+ define KernelPackage/atlantic
+   SUBMENU:=$(NETWORK_DEVICES_MENU)
+   TITLE:=Aquantia AQtion 10Gbps Ethernet NIC

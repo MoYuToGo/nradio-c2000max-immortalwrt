@@ -15,6 +15,7 @@
 #   overlay/<axis>/<id>/                  rootfs overlay, layered over overlay/base/
 #   patches/<axis>/<id>/*.patch           applied after the board patches
 #   kconf/<axis>/<id>.config              target kernel config fragment
+#   srcoverlay/<axis>/<id>/               new files copied verbatim into $SRC
 #   dts/wifi-<id>.dtsi                    wifi axis only: child node under pcie@0,0
 #
 # Variants on the same axis are mutually exclusive: every package declared by a
@@ -200,6 +201,7 @@ variant_feed() { printf '%s/%s/%s.feed' "$VROOT" "$1" "$2"; }
 variant_overlay() { printf '%s/overlay/%s/%s' "$REPO_DIR" "$1" "$2"; }
 variant_patches() { printf '%s/patches/%s/%s' "$REPO_DIR" "$1" "$2"; }
 variant_kconf() { printf '%s/kconf/%s/%s.config' "$REPO_DIR" "$1" "$2"; }
+variant_srcoverlay() { printf '%s/srcoverlay/%s/%s' "$REPO_DIR" "$1" "$2"; }
 
 list_variants() {
 	for axis in $AXES; do
@@ -613,6 +615,7 @@ done
 # different variant's patches. Without that, a one-way patch stack would make
 # `--with-pwmfan` (or any vendor-driver patch) impossible to undo.
 PATCH_STATE=$SRC/.board-state
+SRC_FILE_STATE=$SRC/.board-sourcefiles
 
 reset_patches() {
 	[ -f "$PATCH_STATE" ] || return 0
@@ -629,6 +632,24 @@ reset_patches() {
 		fi
 	done < "$OUT/.patch-revert"
 	: > "$PATCH_STATE"
+}
+
+# srcoverlay/<axis>/<id>/ contributes whole new files to the OpenWrt source
+# tree (typically kernel patches or target files-<kver> sources).  Only new
+# paths are allowed, and they are recorded so the next build can remove them
+# before applying a different variant.  Patches are still the mechanism for
+# modifying files that already exist in the tree.
+reset_variant_files() {
+	[ -f "$SRC_FILE_STATE" ] || return 0
+	log "removing source files from the previous variant"
+	while IFS= read -r rel; do
+		[ -n "$rel" ] || continue
+		if [ -f "$SRC/$rel" ]; then
+			rm -f "$SRC/$rel"
+			log "  - $rel"
+		fi
+	done < "$SRC_FILE_STATE"
+	: > "$SRC_FILE_STATE"
 }
 
 # Keep a copy of every file in its pristine (unpatched) state, so a git-less
@@ -662,6 +683,7 @@ apply_patch() {
 }
 
 reset_patches
+reset_variant_files
 
 # ----------------------------------------------------------------- board DTS
 # The device trees are real files in this repository (not patches), so a variant
@@ -701,6 +723,33 @@ for sel in $SELECTED; do
 		apply_patch "$p"
 	done
 done
+
+install_variant_files() {
+	: > "$SRC_FILE_STATE"
+	for sel in $SELECTED; do
+		axis=${sel%%:*}
+		id=${sel#*:}
+		d=$(variant_srcoverlay "$axis" "$id")
+		[ -d "$d" ] || continue
+		log "installing $axis/$id source-tree files"
+		list="$OUT/.srcoverlay-$axis-$id"
+		find "$d" -type f -print > "$list"
+		while IFS= read -r f; do
+			[ -n "$f" ] || continue
+			rel=${f#"$d"/}
+			dest="$SRC/$rel"
+			if [ -e "$dest" ]; then
+				die "$axis/$id: source overlay would overwrite an existing tree path: $rel"
+			fi
+			mkdir -p "$(dirname "$dest")"
+			cp "$f" "$dest"
+			printf '%s\n' "$rel" >> "$SRC_FILE_STATE"
+			log "  + $rel"
+		done < "$list"
+	done
+}
+
+install_variant_files
 
 # ---------------------------------------------------------------- rootfs overlay
 log "installing rootfs overlay"
@@ -801,6 +850,16 @@ make -s defconfig >/dev/null
 # ------------------------------------------------------------------- verify
 verify_config() {
 	bad=0
+	# Negative check: a package that belongs to a non-selected sibling must
+	# not be enabled.  A selected variant may legitimately reuse the same
+	# package as a sibling (wifi/mt76hnat builds on the mt76 driver stack),
+	# so symbols that the selected variants declare themselves are exempt.
+	selected_syms=""
+	for sel in $SELECTED; do
+		axis=${sel%%:*}
+		id=${sel#*:}
+		selected_syms="$selected_syms $(config_packages "$(variant_config "$axis" "$id")" | tr '\n' ' ')"
+	done
 	for sel in $SELECTED; do
 		axis=${sel%%:*}
 		id=${sel#*:}
@@ -818,6 +877,9 @@ verify_config() {
 			*" $axis:$id "*) continue ;;
 			esac
 			for sym in $(config_packages "$(variant_config "$axis" "$id")"); do
+				case " $selected_syms " in
+				*" $sym "*) continue ;;
+				esac
 				if grep -Fqx "$sym=y" .config; then
 					printf '  conflict %s (belongs to %s/%s)\n' "$sym" "$axis" "$id" >&2
 					bad=1
