@@ -65,7 +65,7 @@ concurrency:
 
 env:
   # Same baseline as scripts/build.sh; recorded in the release notes.
-  UPSTREAM_REF: 3682a14dd5ec6382af65d7e72b5b415b5f3173a8
+  UPSTREAM_REF: 8ad73ba681cad9344e94cd4ca2093d681fe28471
   # GitHub's standard runner has 4 vCPUs.  Set the C2000_BUILD_JOBS repository
   # variable when using a larger runner.
   BUILD_JOBS: ${{ vars.C2000_BUILD_JOBS || '4' }}
@@ -169,7 +169,7 @@ jobs:
           | `5gmodem` | `...-5gmodem.img` | `...-5gmodem-sysupgrade.tar` | `...-kmods_25.12-5gmodem-<kver>.tar.gz` | `...tar.gz.sig` | `...-5gmodem-public-key.pem` |
           | `simple` | `...-simple.img` | `...-simple-sysupgrade.tar` | `...-kmods_25.12-simple-<kver>.tar.gz` | `...tar.gz.sig` | `...-simple-public-key.pem` |
 
-          `<kver>` 是内核标识（形如 `6.12.112-1-<vermagic>`）。`...-sysupgrade.tar`
+          `<kver>` 是内核标识（形如 `6.12.122-1-<vermagic>`）。`...-sysupgrade.tar`
           只能用于已经在跑本适配的 SD 系统内升级，不能用于首刷。
 
           ## 签名与信任

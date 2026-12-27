@@ -1,6 +1,6 @@
 # 修改清单（相对 ImmortalWrt 主线）
 
-记录本适配相对 **ImmortalWrt `openwrt-25.12` @ `3682a14`**（2026-10-30，Linux 6.12.112）
+记录本适配相对 **ImmortalWrt `openwrt-25.12` @ `8ad73ba`**（2026-12-23，Linux 6.12.122）
 增加了什么、改了什么，以及明确没有动什么。
 
 ---
@@ -84,7 +84,7 @@ DTS 末尾 `#include` 它）。这样换驱动只换一个片段文件，不需�
 | 方案 | 包 | 来源 | 特点 |
 |---|---|---|---|
 | `qmodem`（默认） | `qmodem`、`luci-app-qmodem-next` | `github.com/FUjr/QModem`，`configs/variants/modem/qmodem.feed` | shell + LuCI，首次开机手动扫描/填 APN |
-| `mt5700` | `luci-app-mt5700`（含 `at-webserver-rust`） | `github.com/LianXia233/luci-app-mt5700`，同目录 `mt5700.feed` | MT5700M 专用，Rust 后端，默认自动拨号并自愈接口/防火墙 |
+| `mt5700` | `luci-app-mt5700`（含 `mt5700d`） | `github.com/LianXia233/luci-app-mt5700`，同目录 `mt5700.feed` | MT5700M 专用，Rust 后端，默认自动拨号并自愈接口/防火墙 |
 | `5gmodem` | `luci-app-5gmodem` | `github.com/fildunsky/luci-app-5gmodem`，同目录 `5gmodem.feed` | 通用 4G/5G 管理，依赖 ModemManager/QMI/MBIM，体积最大 |
 | `simple` | 无（`overlay/modem/simple/`） | 本仓库 | 开机 `AT^NDISDUP=1,1` + `eth1` DHCP/DHCPv6；带一个简易 LuCI「SIM 卡切换」页 |
 
@@ -92,7 +92,8 @@ DTS 末尾 `#include` 它）。这样换驱动只换一个片段文件，不需�
 根级 Makefile，因此它的 `.feed` 用 `src-pkg` 指令把固定提交克隆到源码树的
 `package/luci-app-mt5700/`，而不是做成 feed。它的后端是 aarch64 musl 的 Rust
 二进制，构建前会由 `scripts/mt5700-toolchain.sh` 准备
-`aarch64-unknown-linux-musl` target，用 Rust 自带的 `rust-lld` 与
+`aarch64-unknown-linux-musl` target（Rust 版本按上游
+`src/rust/rust-toolchain.toml` 自动切换），用 Rust 自带的 `rust-lld` 与
 self-contained musl 完成最终静态链接；`ring` 等依赖的 C/汇编复用固件构建
 产出的 OpenWrt aarch64-musl gcc（`build/toolchain/` 里的包装脚本），不依赖 zig。
 
@@ -159,7 +160,7 @@ CI 每个变体在构建时各自生成一把临时密钥（生成后立即 `add
 
 ## 2. 内核：没有新增补丁
 
-| 目录 | 补丁数 | 与 upstream `3682a14` 的差异 |
+| 目录 | 补丁数 | 与 upstream `8ad73ba` 的差异 |
 |---|---|---|
 | `target/linux/mediatek/patches-6.12` | 155 | 0 |
 | `target/linux/generic/pending-6.12` | 151 | 0 |
@@ -471,7 +472,7 @@ C2000-MAX 的 LED 改由 OpenWrt 标准 LED 配置 + `qmodem` 应用型 trigger 
 
 **luci-app-mt5700**（`mt5700` 方案）来自 `github.com/LianXia233/luci-app-mt5700`，
 提交固定在 `configs/variants/modem/mt5700.feed`。GPL-3.0，前端是 LuCI JS，后端是同仓库
-`src/rust/` 编译出的 `at-webserver-rust`。它同样只用主线 USB 串口/NCM 驱动，
+`src/rust/` 编译出的 `mt5700d`。它同样只用主线 USB 串口/NCM 驱动，
 不引入内核补丁，也不使用 QModem 的厂商驱动。
 
 **luci-app-5gmodem**（`5gmodem` 方案）来自 `github.com/fildunsky/luci-app-5gmodem`，

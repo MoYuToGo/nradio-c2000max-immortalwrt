@@ -207,8 +207,8 @@ QModem 不会开机自动发 `AT^NDISDUP`，需要在 LuCI「调制解调器 →
 `ubus list | grep qmodem`，以及 `ip link show eth1` 看 NCM 网卡是否枚举。
 
 **蜂窝没有拨号（`mt5700` 方案）**
-先确认服务：`/etc/init.d/at-webserver status`、`ubus call service list '{"name":"at-webserver"}'`、
-`logread -e at-webserver`。后端默认自动拨号（`autodial_enable=1`），并在拿不到
+先确认服务：`/etc/init.d/mt5700d status`、`ubus call service list '{"name":"mt5700d"}'`、
+`logread -e mt5700d`。后端默认自动拨号（`autodial_enable=1`），并在拿不到
 网口名时先建好承载接口；LuCI 在「移动网络 → 5G 模组管理」。
 如果串口被别的进程占用（装过 QModem/5g-up），必须刷回只含 mt5700 的镜像——
 四套方案互斥，不能在同一镜像里共存。

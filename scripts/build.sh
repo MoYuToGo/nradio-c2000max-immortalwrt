@@ -45,8 +45,8 @@ SRC=${SRC:-$REPO_DIR/build/immortalwrt}
 OUT=${OUT:-$REPO_DIR/out}
 UPSTREAM=${UPSTREAM:-https://github.com/immortalwrt/immortalwrt.git}
 # Baseline this board support was developed and tested against
-# ("Merge Official Source", 2026-10-30, Linux 6.12.112).
-REF=${REF:-3682a14dd5ec6382af65d7e72b5b415b5f3173a8}
+# (openwrt-25.12 at 2026-12-23, Linux 6.12.122).
+REF=${REF:-8ad73ba681cad9344e94cd4ca2093d681fe28471}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 
 FIRMWARE_ONLY=0
@@ -402,6 +402,7 @@ done
 : > "$OUT/.feed-active-names"
 : > "$OUT/.feed-active-dests"
 : > "$OUT/.feed-install"
+: > "$OUT/.feed-pins"
 TOOLCHAIN_SCRIPTS=""
 
 clone_pinned() { # url ref dest
@@ -515,6 +516,12 @@ for sel in $SELECTED; do
 			[ -n "${2:-}" ] || die "$axis/$id: $1 needs a feed name"
 			printf '%s\n' "$line" >> feeds.conf
 			printf '%s\n' "$2" >> "$OUT/.feed-active-names"
+			if [ "$1" = src-git ]; then
+				case "${3:-}" in
+				*^*) printf '%s %s\n' "$2" "${3##*^}" >> "$OUT/.feed-pins" ;;
+				*) printf '%s\n' "$2" >> "$OUT/.feed-pins" ;;
+				esac
+			fi
 			feed_names="$feed_names $2"
 			;;
 		src-pkg)
@@ -570,6 +577,21 @@ fi
 
 for name in $(cat "$OUT/.feed-active-names"); do
 	[ -n "$name" ] || continue
+	# A pinned src-git feed is only valid at the commit named in the variant
+	# .feed file.  Reuse an existing checkout only when its HEAD matches the
+	# pin; otherwise drop it so `scripts/feeds update` fetches the new pin.
+	# Without this an updated .feed silently keeps using an older feed.
+	if [ -e "feeds/$name" ] && [ -e "feeds/$name.index" ]; then
+		pin=$(sed -n "s/^$name //p" "$OUT/.feed-pins" | head -n 1)
+		if [ -n "$pin" ]; then
+			cur=$(git -C "feeds/$name" rev-parse HEAD 2>/dev/null || true)
+			[ "$cur" = "$pin" ] || {
+				log "updating $name feed (${cur:-unknown} -> $pin)"
+				rm -rf "feeds/$name" "feeds/$name.index" "feeds/$name.targetindex" \
+					"feeds/$name.tmp" "package/feeds/$name"
+			}
+		fi
+	fi
 	if [ ! -e "feeds/$name" ] || [ ! -e "feeds/$name.index" ]; then
 		log "updating $name feed"
 		rm -rf "feeds/$name" "package/feeds/$name"

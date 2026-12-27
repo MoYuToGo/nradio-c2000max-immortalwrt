@@ -12,7 +12,7 @@ make
 
 产物在 `out/`，可直接 `dd` 到 SD 卡。
 
-- 基线：ImmortalWrt `openwrt-25.12` @ `3682a14`（Linux **6.12.112**）
+- 基线：ImmortalWrt `openwrt-25.12` @ `8ad73ba`（Linux **6.12.122**）
 - Wi-Fi：MT7990/MT7993（PCI `14c3:7993`），开源 **mt76**（`kmod-mt7996e` + `kmod-mt7990-firmware`），Wi-Fi 7 / 11be
 - 5G：MT5700M-CN（USB NCM），四套**互斥**的拨号/管理方案（`MODEM_MANAGER=`）：
   **QModem**（默认）、**luci-app-mt5700**、**luci-app-5gmodem**、
@@ -124,9 +124,10 @@ GitHub Actions 会用同一组变量并行构建四个 modem 变体（`WIFI=mt76
 `make MODEM_MANAGER=simple` 完全不需要这些源：不装任何模组管理前端，只用
 `overlay/modem/simple/` 里的简易拨号脚本（也就是以前的默认行为）。
 
-**mt5700 需要 Rust 工具链**：后端 `at-webserver-rust` 是 aarch64 musl 的 Rust
+**mt5700 需要 Rust 工具链**：后端 `mt5700d` 是 aarch64 musl 的 Rust
 二进制。构建机会自动执行 `scripts/mt5700-toolchain.sh`，准备
-`aarch64-unknown-linux-musl` target，用 Rust 自带的 `rust-lld` +
+`aarch64-unknown-linux-musl` target（Rust 版本取自上游
+`src/rust/rust-toolchain.toml`，缺失时自动安装），用 Rust 自带的 `rust-lld` +
 self-contained musl（`libc.a`/crt）完成最终静态链接；依赖里的 C/汇编（`ring`）
 复用固件构建产出的 OpenWrt aarch64-musl gcc。不需要 zig。产物放在
 `build/toolchain/`，`make clean` 会一起删掉。前提：
@@ -142,10 +143,10 @@ self-contained musl（`libc.a`/crt）完成最终静态链接；依赖里的 C/�
 
 脚本会依次完成：
 
-1. 按固定提交 `3682a14` 拉取 ImmortalWrt（浅克隆，可复现）；
+1. 按固定提交 `8ad73ba` 拉取 ImmortalWrt（浅克隆，可复现）；
 2. 解析变体：`configs/variants/<轴>/<id>.config` 定义变体，同目录的
-   `<id>.feed` 定义三方源；顺手丢掉**上一套变体**残留的 feed 和单包克隆，
-   避免 Kconfig 里同时出现两套；
+   `<id>.feed` 定义三方源；固定提交变化时重新拉取该 feed，顺手丢掉**上一套变体**
+   残留的 feed 和单包克隆，避免 Kconfig 里同时出现两套；
 3. 回滚上一轮打过的补丁，拷贝 `dts/` 里的板级设备树，再按
    「板级补丁 → 各轴补丁」的顺序重新应用；
 4. 清空并重建 `files/` 覆盖层：`overlay/base/` + 各轴的 `overlay/<轴>/<id>/`，

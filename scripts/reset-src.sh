@@ -29,7 +29,7 @@ set -eu
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SRC=${SRC:-$REPO_DIR/build/immortalwrt}
 RAW=${RAW:-https://raw.githubusercontent.com/immortalwrt/immortalwrt}
-REF=${REF:-3682a14dd5ec6382af65d7e72b5b415b5f3173a8}
+REF=${REF:-8ad73ba681cad9344e94cd4ca2093d681fe28471}
 
 log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m==>\033[0m %s\n' "$*" >&2; }

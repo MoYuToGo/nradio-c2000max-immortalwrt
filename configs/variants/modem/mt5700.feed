@@ -7,5 +7,5 @@
 #   src-pkg <目标目录> <url>^<commit> [子目录]
 # 与上游 SDK 脚本的做法一致。离线构建时：
 #   MT5700_SRC=/path/to/luci-app-mt5700 ./scripts/build.sh --modem=mt5700
-src-pkg luci-app-mt5700 https://github.com/LianXia233/luci-app-mt5700.git^d5cbb38ad511ce6a6a401b305464894b0d8931e7
+src-pkg luci-app-mt5700 https://github.com/LianXia233/luci-app-mt5700.git^140797084cadc9d0a2e143067f6b4937964dcd7c
 toolchain scripts/mt5700-toolchain.sh

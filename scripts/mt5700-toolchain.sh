@@ -49,6 +49,28 @@ mkdir -p "$TC_DIR"
 command -v rustc >/dev/null 2>&1 && command -v cargo >/dev/null 2>&1 || \
 	die "cargo/rustc not found; install a Rust toolchain (https://rustup.rs)"
 
+# Upstream pins its Rust channel in src/rust/rust-toolchain.toml.  Honor it
+# here: install that toolchain if needed, and select it for every rustup/rustc
+# call below so the musl std target is added to the toolchain cargo will use.
+TOOLCHAIN_FILE="$SRC/package/luci-app-mt5700/src/rust/rust-toolchain.toml"
+RUST_TOOLCHAIN=${RUST_TOOLCHAIN:-}
+if [ -z "$RUST_TOOLCHAIN" ] && [ -f "$TOOLCHAIN_FILE" ]; then
+	RUST_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$TOOLCHAIN_FILE" | head -n 1)
+fi
+if [ -n "$RUST_TOOLCHAIN" ]; then
+	if ! rustup toolchain list 2>/dev/null | grep -q "^${RUST_TOOLCHAIN}"; then
+		log "installing Rust toolchain $RUST_TOOLCHAIN (from rust-toolchain.toml)"
+		if ! rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal; then
+			log "  retrying through the rsproxy mirror"
+			RUSTUP_DIST_SERVER=https://rsproxy.cn \
+			RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup \
+				rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal || \
+				die "could not install Rust toolchain $RUST_TOOLCHAIN (network?)"
+		fi
+	fi
+	export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN"
+fi
+
 if ! rustup target list --installed 2>/dev/null | grep -qx "$RUST_TARGET"; then
 	if command -v rustup >/dev/null 2>&1; then
 		log "adding Rust target $RUST_TARGET"
@@ -135,4 +157,7 @@ export CC_aarch64_unknown_linux_musl="$TC_DIR/cross-cc"
 export AR_aarch64_unknown_linux_musl="$TC_DIR/cross-ar"
 export RANLIB_aarch64_unknown_linux_musl="$TC_DIR/cross-ranlib"
 EOF
+	if [ -n "$RUST_TOOLCHAIN" ]; then
+		printf 'export RUSTUP_TOOLCHAIN="%s"\n' "$RUST_TOOLCHAIN"
+	fi
 fi

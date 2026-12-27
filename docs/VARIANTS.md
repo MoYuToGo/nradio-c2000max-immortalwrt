@@ -70,7 +70,7 @@ toolchain <script>                   构建前执行，脚本 --print-env 的输
 
 ```
 resolve   校验每个轴的 <id> 是否存在；算出镜像标签
-feeds     feeds.conf = 固定 feed + 各轴 .feed；丢掉上一套变体残留的 feed / 单包
+feeds     feeds.conf = 固定 feed + 各轴 .feed；固定提交变化时重拉，丢掉上一套变体残留的 feed / 单包
 patches   回滚上一轮（.board-state）→ 拷贝 dts/ → 板级补丁 → 各轴补丁
 overlay   files/ = overlay/base + 各轴 overlay；写入 /etc/c2000-variant
 config    .config = configs/config + 自动生成的互斥符号 + 各轴 .config → defconfig
