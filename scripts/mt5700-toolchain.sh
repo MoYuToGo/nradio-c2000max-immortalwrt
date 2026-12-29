@@ -29,6 +29,13 @@ case "${1:-}" in
 --print-env) PRINT_ENV=1 ;;
 esac
 
+# In --print-env mode stdout must contain only the export lines that build.sh
+# evals. rustup prints its install summary to stdout, so send everything else
+# (including diagnostics from helper commands) to stderr.
+if [ "$PRINT_ENV" = 1 ]; then
+	exec 3>&1 1>&2
+fi
+
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SRC=${SRC:-$REPO_DIR/build/immortalwrt}
 TC_DIR=${TC_DIR:-$REPO_DIR/build/toolchain}
@@ -150,7 +157,7 @@ log "  linker: $TC_DIR/ld.lld -> $LLD"
 log "  target cc: $TC_DIR/cross-cc (OpenWrt aarch64 musl gcc)"
 
 if [ "$PRINT_ENV" = 1 ]; then
-	cat <<EOF
+	cat >&3 <<EOF
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$TC_DIR/ld.lld"
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C link-self-contained=yes"
 export CC_aarch64_unknown_linux_musl="$TC_DIR/cross-cc"
@@ -158,6 +165,6 @@ export AR_aarch64_unknown_linux_musl="$TC_DIR/cross-ar"
 export RANLIB_aarch64_unknown_linux_musl="$TC_DIR/cross-ranlib"
 EOF
 	if [ -n "$RUST_TOOLCHAIN" ]; then
-		printf 'export RUSTUP_TOOLCHAIN="%s"\n' "$RUST_TOOLCHAIN"
+		printf 'export RUSTUP_TOOLCHAIN="%s"\n' "$RUST_TOOLCHAIN" >&3
 	fi
 fi
