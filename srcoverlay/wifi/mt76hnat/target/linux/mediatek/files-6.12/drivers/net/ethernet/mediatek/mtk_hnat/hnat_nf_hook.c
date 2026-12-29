@@ -4439,6 +4439,136 @@ static int mtk_464xlat_post_process(struct sk_buff *skb, const struct net_device
 	return 0;
 }
 
+/*
+ * External WAN flows have no hardware learn path in the reverse direction:
+ * the EXT->GE (CPU) packet is returned to the PPE, but the generic postrouting
+ * bind path cannot resolve the bridged LAN egress (out is rxppd, not a LAN
+ * port).  Bind the reverse PPE entry eagerly, at the moment the forward entry
+ * is learned, using the forward entry's translated tuple and the client's
+ * ARP/LAN MACs.  The FPORT fix makes ext WAN return packets enter the same
+ * PPE as the forward BIND entry, so the new entry is found by the hardware.
+ */
+static void hnat_try_bind_ext_reverse(struct sk_buff *skb,
+				      const struct net_device *out,
+				      const struct foe_entry *fwd)
+{
+	struct foe_entry rev = { 0 };
+	struct net_device *lan_dev, *br_dev;
+	struct neighbour *neigh;
+	__be32 client_ip;
+	u8 client_mac[ETH_ALEN], lan_mac[ETH_ALEN];
+	struct foe_entry *slot, *chosen = NULL;
+	u8 lan_port;
+	u32 base, index = 0;
+	u16 ppe;
+	int i;
+
+	if (!out || !fwd)
+		return;
+
+	/* Only the LAN -> external WAN direction creates a reverse entry. */
+	if (skb_hnat_iface(skb) != FOE_MAGIC_GE_LAN || !IS_EXT(out))
+		return;
+	if (!IS_IPV4_HNAPT(fwd) || fwd->bfib1.state != BIND || !fwd->bfib1.sp)
+		return;
+
+	ppe = skb_hnat_ppe(skb);
+	if (ppe >= CFG_PPE_NUM || !hnat_priv->foe_table_cpu[ppe])
+		return;
+	lan_port = fwd->bfib1.sp;
+
+	lan_dev = dev_get_by_name(&init_net, hnat_priv->lan);
+	if (!lan_dev)
+		return;
+
+	client_ip = htonl(fwd->ipv4_hnapt.sip);
+	rcu_read_lock();
+	br_dev = netdev_master_upper_dev_get_rcu(lan_dev);
+	if (!br_dev)
+		br_dev = lan_dev;
+	neigh = __ipv4_neigh_lookup_noref(br_dev, client_ip);
+	if (!neigh || !(neigh->nud_state & NUD_VALID) ||
+	    !is_valid_ether_addr(neigh->ha) ||
+	    is_multicast_ether_addr(neigh->ha)) {
+		if (debug_level >= 7)
+			pr_info("hnat: ext-rev: no valid neighbour for %pI4 on %s\n",
+				&client_ip, br_dev->name);
+		rcu_read_unlock();
+		dev_put(lan_dev);
+		return;
+	}
+	ether_addr_copy(client_mac, neigh->ha);
+	ether_addr_copy(lan_mac, br_dev->dev_addr);
+	rcu_read_unlock();
+	dev_put(lan_dev);
+
+	/* The reverse entry is the exact inverse of the forward NAT tuple. */
+	rev.bfib1.pkt_type = IPV4_HNAPT;
+	rev.bfib1.udp = fwd->bfib1.udp;
+	rev.bfib1.sp = NR_QDMA_PORT;
+	rev.bfib1.cah = 1;
+	rev.bfib1.ttl = 1;
+	rev.bfib1.state = BIND;
+
+	rev.ipv4_hnapt.sip = fwd->ipv4_hnapt.new_dip;
+	rev.ipv4_hnapt.dip = fwd->ipv4_hnapt.new_sip;
+	rev.ipv4_hnapt.sport = fwd->ipv4_hnapt.new_dport;
+	rev.ipv4_hnapt.dport = fwd->ipv4_hnapt.new_sport;
+	rev.ipv4_hnapt.new_sip = fwd->ipv4_hnapt.dip;
+	rev.ipv4_hnapt.new_dip = fwd->ipv4_hnapt.sip;
+	rev.ipv4_hnapt.new_sport = fwd->ipv4_hnapt.dport;
+	rev.ipv4_hnapt.new_dport = fwd->ipv4_hnapt.sport;
+
+	rev.ipv4_hnapt.iblk2 = fwd->ipv4_hnapt.iblk2;
+	rev.ipv4_hnapt.iblk2.dp = lan_port;
+	rev.ipv4_hnapt.act_dp = 0;
+	rev.ipv4_hnapt.vlan1 = 0;
+	rev.ipv4_hnapt.vlan2 = 0;
+	rev.ipv4_hnapt.sp_tag = 0;
+	rev.ipv4_hnapt.pppoe_id = 0;
+
+	rev.ipv4_hnapt.dmac_hi = swab32(*((u32 *)client_mac));
+	rev.ipv4_hnapt.dmac_lo = swab16(*((u16 *)&client_mac[4]));
+	rev.ipv4_hnapt.smac_hi = swab32(*((u32 *)lan_mac));
+	rev.ipv4_hnapt.smac_lo = swab16(*((u16 *)&lan_mac[4]));
+
+	base = hnat_get_ppe_hash(&rev);
+	spin_lock_bh(&hnat_priv->entry_lock);
+	for (i = 0; i < 4; i++) {
+		slot = &hnat_priv->foe_table_cpu[ppe][base + i];
+		if (hnat_flow_entry_match(slot, &rev)) {
+			if (slot->bfib1.state == BIND) {
+				spin_unlock_bh(&hnat_priv->entry_lock);
+				return;
+			}
+			chosen = slot;
+			break;
+		}
+	}
+	if (!chosen) {
+		for (i = 0; i < 4; i++) {
+			slot = &hnat_priv->foe_table_cpu[ppe][base + i];
+			if (slot->bfib1.state == INVALID) {
+				chosen = slot;
+				break;
+			}
+		}
+	}
+	if (chosen) {
+		hnat_foe_entry_commit(chosen, &rev, BIND);
+		index = chosen - hnat_priv->foe_table_cpu[ppe];
+	}
+	spin_unlock_bh(&hnat_priv->entry_lock);
+
+	if (chosen) {
+		/* The hardware may have cached the old INVALID/UNBIND result. */
+		hnat_cache_clr(ppe);
+		if (debug_level >= 7)
+			pr_info("hnat: ext-rev bound ppe=%u idx=%u lan_port=%u smac=%pM dmac=%pM\n",
+				ppe, index, lan_port, lan_mac, client_mac);
+	}
+}
+
 static unsigned int mtk_hnat_nf_post_routing(
 	struct sk_buff *skb, const struct net_device *out,
 	int (*fn)(struct sk_buff *, const struct net_device *,
@@ -4565,7 +4695,8 @@ static unsigned int mtk_hnat_nf_post_routing(
 				break;
 		}
 
-		skb_to_hnat_info(skb, out, entry, &hw_path);
+		if (!skb_to_hnat_info(skb, out, entry, &hw_path))
+			hnat_try_bind_ext_reverse(skb, out, entry);
 		break;
 	case UN_HIT:
 		/* All 4 ways of the bucket are occupied, PPE reports the last way */

@@ -182,7 +182,7 @@ mac80211/cfg80211 来自 backports **6.18.55**，都不产生内核树补丁。
 
 | 内容 | 数量 | 说明 |
 |---|---:|---|
-| `target/linux/mediatek/patches-6.12/999-hnat-*.patch` | 12 | 厂商 HNAT：`nf_flow_table`/VLAN/bridge/DSA/隧道虚拟口解析、PPE 中断寄存器、IPv6 skb head 扩展、统计回调、mtk_eth_soc 集成、RX 中断共享 |
+| `target/linux/mediatek/patches-6.12/999-hnat-*.patch` | 13 | 厂商 HNAT：`nf_flow_table`/VLAN/bridge/DSA/隧道虚拟口解析、PPE 中断寄存器、IPv6 skb head 扩展、统计回调、mtk_eth_soc 集成、RX 中断共享、按 GMAC 选择 FPORT PPE（`999-hnat-33`） |
 | `target/linux/mediatek/files-6.12/.../mtk_hnat/` | 11 | `mtkhnat.ko` 源码（`hnat.c`、`hnat_nf_hook.c`、`hnat_debugfs.c`、`hnat_mcast.c`、`hnat_stag.c`、`hnat_api.c` 及头文件） |
 | `target/linux/mediatek/files-6.12/.../mtk_eth_{dbg,reset}.h` | 2 | 主线没有 BSP 的 debugfs/SER 头，提供最小兼容定义 |
 | `target/linux/mediatek/files-6.12/include/net/ra_nat.h` | 1 | `hnat-12`（skb head 扩展）需要的 `FOE_INFO_LEN`，主线没有厂商私有头 |
@@ -194,7 +194,10 @@ HNAT 源码相对 feed 的改动（主线适配，而非直接照搬）：去掉
 `ext-devices-prefix`、USB WAN 入口打标、PPD 接收重定向和发送旁路、bridge FDB
 误判修正；另加 conntrack 方向/本机判断与 BIND 状态位（未绑定流回落正常
 协议栈）、`bridge-nf-call-iptables=1`/`ip6tables=1` 的桥接绑定路径、以及
-`rxppd` 启动 hotplug。详见 [`HNAT.md`](HNAT.md)。
+`rxppd` 启动 hotplug；并在 LAN→ext 正向 BIND 时主动建立反向 PPE 表项（与
+`999-hnat-33` 的按 GMAC PPE 选择配合）。`overlay/wifi/mt76hnat/etc/uci-defaults/99-c2000-zz-hnat`
+还会关闭 nft 软件流分载（`flow_offloading=0`），避免软件流表先接管、绕过厂商
+HNAT。详见 [`HNAT.md`](HNAT.md)。
 
 ---
 

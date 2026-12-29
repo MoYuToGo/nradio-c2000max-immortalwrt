@@ -12,4 +12,15 @@ uci -q batch <<-EOT
 	commit network
 EOT
 
+# Vendor HNAT has its own ext/PPD nf hooks.  If nft software flow offloading
+# remains enabled, flows are offloaded by the software flowtable first and the
+# vendor PPE entries (including the reverse LAN entry) are not used for the
+# bulk data path.
+if [ -f /etc/config/firewall ] &&
+   uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
+	uci -q set firewall.@defaults[0].flow_offloading='0'
+	uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+	uci -q commit firewall
+fi
+
 exit 0

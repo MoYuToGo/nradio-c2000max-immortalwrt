@@ -1,0 +1,30 @@
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -1840,14 +1840,23 @@
+ 
+ #if defined(CONFIG_NET_MEDIATEK_HNAT) || defined(CONFIG_NET_MEDIATEK_HNAT_MODULE)
+ 	/* HNAT ping-pong: a packet queued by do_hnat_ext_to_ge() carries the
+-	 * skb magic 0x78681415 and must enter PPE0 instead of going out the
+-	 * physical GMAC.  The forward-port field lives in the first QDMA
+-	 * descriptor.
++	 * skb magic 0x78681415 and must enter the PPE tied to this GMAC instead
++	 * of going out the physical port.  The forward-port field lives in the
++	 * first QDMA descriptor.  Do not assume PPE0: on boards whose only LAN
++	 * is gmac1, the forward BIND entry lives in PPE1 and the ext WAN return
++	 * path must be injected into the same PPE.
+ 	 */
+ 	if (HNAT_SKB_CB2(skb)->magic == 0x78681415 &&
+ 	    MTK_HAS_CAPS(soc->caps, MTK_QDMA)) {
++		u32 ppe_port = PSE_PPE0_PORT;
++
++		if (mac->ppe_idx == 1)
++			ppe_port = PSE_PPE1_PORT;
++		else if (mac->ppe_idx == 2)
++			ppe_port = PSE_PPE2_PORT;
++
+ 		itxd->txd4 &= ~(TX_DMA_FPORT_MASK_V2 << TX_DMA_FPORT_SHIFT_V2);
+-		itxd->txd4 |= PSE_PPE0_PORT << TX_DMA_FPORT_SHIFT_V2;
++		itxd->txd4 |= ppe_port << TX_DMA_FPORT_SHIFT_V2;
+ 	}
+ #endif
+ 

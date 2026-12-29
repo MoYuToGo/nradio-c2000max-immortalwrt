@@ -237,3 +237,8 @@ lsmod | grep -E 'mt_wifi|mtk_wlan|mt7993|warp|hnat'
 `wifi/mt76hnat` 把 `wifi/mt76` 的包集合**全部再声明一遍**，因为选中
 `wifi/mt76hnat` 时 `overlay/wifi/mt76/` 和 `dts/wifi-mt76.dtsi` 不会叠加。负向
 校验已改为允许这种「选中变体自己声明的包」重叠；未选中变体独有的包仍会被拒绝。
+
+该变体的 `overlay/wifi/mt76hnat/etc/uci-defaults/99-c2000-zz-hnat` 默认关闭
+nft 软件流分载（`flow_offloading=0`、`flow_offloading_hw=0`），让厂商 HNAT
+成为 LAN→USB WAN 的数据面；默认 `WIFI=mt76` 变体仍保留软件流分载。反向 PPE
+表项绑定和实测见 [`HNAT.md`](HNAT.md)。
