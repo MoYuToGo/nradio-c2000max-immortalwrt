@@ -118,9 +118,9 @@ MODEM_FEED="src-link 5gmodem /path/to/luci-app-5gmodem" ./scripts/build.sh --mod
 MT5700_SRC=/path/to/luci-app-mt5700 ./scripts/build.sh --modem=mt5700
 ```
 
-GitHub Actions 会用同一组变量并行构建四个 modem 变体（`WIFI=mt76`、无风扇），
-每个变体产出整盘镜像和 sysupgrade 两个包，并各自构建、签名一套全量 kmods
-源，见 [`docs/CI.md`](docs/CI.md)。
+GitHub Actions 会用同一组变量并行构建四个 modem 变体（`WIFI=mt76`、无风扇）
+加一个 `qmodem` + `WIFI=mt76hnat` 组合，每个变体产出整盘镜像和 sysupgrade
+两个包，并各自构建、签名一套全量 kmods 源，见 [`docs/CI.md`](docs/CI.md)。
 
 `QMODEM_FEED` / `FIVEGMODEM_FEED` 仍然认（分别等价于对应的 `MODEM_FEED`）。
 `make MODEM_MANAGER=simple` 完全不需要这些源：不装任何模组管理前端，只用
@@ -168,7 +168,7 @@ self-contained musl（`libc.a`/crt）完成最终静态链接；依赖里的 C/�
     （见 §4；`SYSUPGRADE=0` 跳过）。
 
 `ALL_KMODS=1` 会把 `CONFIG_ALL_KMODS=y` 写进 `.config`，让所有能在当前内核
-配置下编译的 kmod 都编出来（默认 `=m`，不会进镜像）。它默认关闭；CI 四个
+配置下编译的 kmod 都编出来（默认 `=m`，不会进镜像）。它默认关闭；CI 五个
 变体任务都启用，每个变体用自己的临时密钥签名自己的 kmods 源。
 
 首次构建需要联网下载源码与工具链，时间取决于机器（8 核约 40–90 分钟），
@@ -242,9 +242,9 @@ make image
 
 仓库带一条 `.github/workflows/build-release.yml`：推送 `v*` 标签（或在 Actions
 页手动运行）会在 GitHub 上并行构建 **qmodem / mt5700 / 5gmodem / simple**
-四个 modem 变体，每个变体产出整盘镜像、`-sysupgrade.tar` 和一套全量签名
-kmods 源（`ALL_KMODS=1`），共 20 个资产。全部挂到同一条 release，并生成合并的
-`SHA256SUMS`。
+四个 modem 变体，以及 **`qmodem` + `WIFI=mt76hnat`** 组合，每个变体产出整盘
+镜像、`-sysupgrade.tar` 和一套全量签名 kmods 源（`ALL_KMODS=1`），共 25 个
+资产。全部挂到同一条 release，并生成合并的 `SHA256SUMS`。
 
 每个变体在构建时各自生成一把临时 APK 签名密钥，生成后立即 `add-mask`，
 签名完成后立即删除；公钥写进该变体镜像的 `/etc/apk/keys/public-key.pem` 并随
@@ -389,7 +389,7 @@ IPv6 承载接口并接管 relay master；`simple` 方案由 `wan6`（dhcpv6）+
 ## 6. 目录结构
 
 ```
-.github/workflows/build-release.yml  GitHub Actions：4 个 modem 变体构建 + release
+.github/workflows/build-release.yml  GitHub Actions：5 个变体构建（含 qmodem+mt76hnat）+ release
 configs/config                 完整 .config（与基线提交对应；与变体无关）
 configs/diffconfig             相对默认配置的差异（参考）
 configs/feeds.conf             固定 feed（packages / luci）

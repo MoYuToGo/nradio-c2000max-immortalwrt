@@ -1,7 +1,8 @@
 # GitHub Actions：自动构建与发布
 
 `.github/workflows/build-release.yml` 在 GitHub 的 Ubuntu 24.04 runner 上构建
-**四个 modem 变体**。每个变体都开启 `ALL_KMODS=1`，产出 5 个文件：
+**五个变体**：四个 modem 变体（`WIFI=mt76`）加 `qmodem` + `WIFI=mt76hnat`
+组合。每个变体都开启 `ALL_KMODS=1`，产出 5 个文件：
 
 | 变体 | 整盘镜像（约 54 MiB） | 系统内升级 | 全量 kmods 源 | 分离签名 | kmods 公钥 |
 |---|---|---|---|---|---|
@@ -9,10 +10,12 @@
 | `mt5700` | `...-mt5700.img` | `...-mt5700-sysupgrade.tar` | `...-kmods_25.12-mt5700-<kver>.tar.gz` | `...tar.gz.sig` | `...-mt5700-public-key.pem` |
 | `5gmodem` | `...-5gmodem.img` | `...-5gmodem-sysupgrade.tar` | `...-kmods_25.12-5gmodem-<kver>.tar.gz` | `...tar.gz.sig` | `...-5gmodem-public-key.pem` |
 | `simple` | `...-simple.img` | `...-simple-sysupgrade.tar` | `...-kmods_25.12-simple-<kver>.tar.gz` | `...tar.gz.sig` | `...-simple-public-key.pem` |
+| `qmodem` + `mt76hnat` | `...-qmodem-mt76hnat.img` | `...-qmodem-mt76hnat-sysupgrade.tar` | `...-kmods_25.12-qmodem-mt76hnat-<kver>.tar.gz` | `...tar.gz.sig` | `...-qmodem-mt76hnat-public-key.pem` |
 
-共 **20 个资产**。`WIFI=mt76`、`PWM_FAN=0` 固定；镜像名里的 `25.12` 是本次
-基线版本，标签规则与本地构建完全一致（见 [`VARIANTS.md`](VARIANTS.md) §4）。
-`<kver>` 是内核标识，形如 `6.12.122-1-<vermagic>`。
+共 **25 个资产**。四个 modem 变体固定 `WIFI=mt76`，另有一个 `qmodem` +
+`mt76hnat` 组合；全部 `PWM_FAN=0`。镜像名里的 `25.12` 是本次基线版本，标签
+规则与本地构建完全一致（见 [`VARIANTS.md`](VARIANTS.md) §4）。`<kver>` 是
+内核标识，形如 `6.12.122-1-<vermagic>`。
 
 ---
 
@@ -20,8 +23,8 @@
 
 | 触发 | 行为 |
 |---|---|
-| push 一个 `v*` 标签 | 构建 4 个变体，全部成功后发布该标签的 release |
-| Actions → **Run workflow** | 构建 4 个变体；`publish` 默认勾选，取消则留作 draft |
+| push 一个 `v*` 标签 | 构建 5 个变体，全部成功后发布该标签的 release |
+| Actions → **Run workflow** | 构建 5 个变体；`publish` 默认勾选，取消则留作 draft |
 
 同一时间只跑一条发布流水线：新的 tag push / 手动运行会排队（不取消正在跑的
 构建），避免两个任务同时往同一条 draft 上传资产。
@@ -51,15 +54,23 @@ git push origin v25.12.0        # 触发构建并发布
 
 ```yaml
 matrix:
-  modem: [qmodem, mt5700, 5gmodem, simple]
+  include:
+    - { modem: qmodem,  wifi: mt76,     label: qmodem }
+    - { modem: mt5700,  wifi: mt76,     label: mt5700 }
+    - { modem: 5gmodem, wifi: mt76,     label: 5gmodem }
+    - { modem: simple,  wifi: mt76,     label: simple }
+    - { modem: qmodem,  wifi: mt76hnat, label: qmodem-mt76hnat }
 ```
 
 每个任务执行的就是本地同一条命令：
 
 ```sh
-make JOBS=4 MODEM_MANAGER=<变体> WIFI=mt76 PWM_FAN=0 \
+make JOBS=4 MODEM_MANAGER=<modem> WIFI=<wifi> PWM_FAN=0 \
   ALL_KMODS=1 SIGN_KEY="$RUNNER_TEMP/apk-signing/private-key.pem"
 ```
+
+`label` 是 `build.sh` 算出的镜像标签（只写非默认值），用于产物名、构建日志和
+日志 artifact 名；同一 modem 的两个任务因此不会冲突。
 
 `scripts/build.sh` 负责解析变体、回滚/应用补丁、装 feed、编译、打 SD 镜像、
 sysupgrade 包和签名 kmods 源；workflow 不重复实现这些逻辑。
@@ -67,12 +78,12 @@ sysupgrade 包和签名 kmods 源；workflow 不重复实现这些逻辑。
 | 任务 | 说明 |
 |---|---|
 | `prepare` | 解析标签、建 draft release、生成 notes；校验标签提交 |
-| `build`（×4） | 生成该变体自己的临时密钥并 `add-mask`；装依赖、必要时装 Rust target、`make`（`ALL_KMODS=1`）、删除私钥、校验 5 个产物、上传到 draft |
-| `publish` | 下载 20 个资产、逐个验证 kmods 签名、生成合并的 `SHA256SUMS`、按需把 draft 转为正式 release |
+| `build`（×5） | 生成该变体自己的临时密钥并 `add-mask`；装依赖、必要时装 Rust target、`make`（`ALL_KMODS=1`）、删除私钥、校验 5 个产物、上传到 draft |
+| `publish` | 下载 25 个资产、逐个验证 kmods 签名、生成合并的 `SHA256SUMS`、按需把 draft 转为正式 release |
 
 ### 为什么直接传到 draft release，而不是用 artifact？
 
-4 套镜像约 0.4 GB，再加 4 套 kmods 源，远超 GitHub Free 私有仓库 500 MB 的
+5 套镜像约 0.5 GB，再加 5 套 kmods 源，远超 GitHub Free 私有仓库 500 MB 的
 Actions artifact 配额；重跑一次就可能超出。构建任务直接把固件资产传到 release，
 `publish` 再从 draft 下载并算校验和；release 资产不占用 Actions artifact 配额。
 只有构建日志走 artifact，体积很小。
@@ -83,7 +94,7 @@ Actions artifact 配额；重跑一次就可能超出。构建任务直接把固
 
 ### 全量 kmod
 
-四个任务都打开 `ALL_KMODS=1`：在 `.config` 里打开 `CONFIG_ALL_KMODS`，让所有
+五个任务都打开 `ALL_KMODS=1`：在 `.config` 里打开 `CONFIG_ALL_KMODS`，让所有
 能在当前内核配置下编译的 kmod 都编出来（默认 `=m`，**不会**进镜像）。
 
 `configs/config` 是一份完整配置，默认把大多数 kmod 显式写成
@@ -149,13 +160,13 @@ Android SDK、.NET、CodeQL、GHC、Swift、Boost 等预装工具链，要求清
 **36 GiB** 空闲；每个变体的全量 kmod（约 1000 个包）比只编镜像多占约 5–8 GB。
 磁盘不足会在 `Free disk space` 步骤直接报错，不会编到一半才失败。
 
-- **四个任务都要编全量 kmod**，单个变体首次构建约 2–4 小时；`5gmodem`
+- **五个任务都要编全量 kmod**，单个变体首次构建约 2–4 小时；`5gmodem`
   （ModemManager/glib/QMI/MBIM）和 `mt5700`（Rust 后端）更慢。
 - job 超时设为 **360 分钟**（GitHub 单 job 硬上限 6 小时）。如果 `5gmodem`
   接近超时，优先换更大的 runner，而不是关掉 `ALL_KMODS`。
-- 四个构建并行，总墙钟时间取决于最慢的任务。
+- 五个构建并行，总墙钟时间取决于最慢的任务。
 - 公开仓库的 Actions 分钟数和 artifact 存储免费；私有仓库按 Free 额度
-  （2000 分钟/月）计算，一次 release 约消耗 4 × 2–4 小时，发布前留意额度。
+  （2000 分钟/月）计算，一次 release 约消耗 5 × 2–4 小时，发布前留意额度。
 - 单个 release 资产上限 2 GiB；镜像约 54 MiB，单套 kmods 源可能 100–300 MB，
   远低于上限。
 
@@ -227,10 +238,11 @@ openssl pkey -pubin -in /etc/apk/keys/public-key.pem -outform DER | sha256sum
 
 ## 7. 扩展矩阵
 
-增加 Wi-Fi 或风扇变体时：
+当前矩阵已经用 `matrix.include` 列出每个组合（四个 modem 变体 +
+`qmodem` + `mt76hnat`）。再增加 Wi-Fi 或风扇变体时：
 
-1. 在 `matrix.modem` 旁边加轴（例如 `wifi: [mt76, mtk]`），把 `WIFI` /
-   `PWM_FAN` 从固定 `env` 改成矩阵值或组合；
+1. 在 `matrix.include` 里加一项，写清楚 `modem`、`wifi` 和唯一的 `label`
+   （与 `scripts/build.sh` 算出的标签一致）；
 2. `scripts/build.sh` 已经支持这些轴，镜像标签会自动带上非默认值；
 3. 更新 release notes 的资产表；
 4. 注意 release 资产名必须全局唯一，否则 `gh release upload` 会互相覆盖；
@@ -240,7 +252,8 @@ openssl pkey -pubin -in /etc/apk/keys/public-key.pem -outform DER | sha256sum
 增加 modem 变体只需要：
 
 1. 按 [`VARIANTS.md`](VARIANTS.md) §6 加 `configs/variants/modem/<id>.*` 等文件；
-2. 把 `<id>` 加进 workflow 的 `matrix.modem` 和 release notes 表格；
+2. 把 `<id>` 加进 workflow 的 `matrix.include`（同时写好 `modem`/`wifi`/`label`）
+   和 release notes 表格；
 3. 本地先跑 `make prepare MODEM_MANAGER=<id>` 确认变体校验通过。
 
 ---
@@ -254,7 +267,7 @@ openssl pkey -pubin -in /etc/apk/keys/public-key.pem -outform DER | sha256sum
 | `missing detached signature` | `make-kmods.sh` 没走到签名步骤；看构建日志 |
 | `the image trusts a different APK key than this build` | 镜像里的公钥和本次构建不一致；检查 `base-files` 是否用了旧密钥重建 |
 | `openssl dgst -verify` 失败 | 公钥和签名不是同一次构建；不要混用不同变体/release 的资产 |
-| `expected 20 firmware assets` | 旧 draft 里有上一版矩阵的残留资产；删掉多余资产或整条 draft 后重跑 |
+| `expected 25 firmware assets` | 旧 draft 里有上一版矩阵的残留资产；删掉多余资产或整条 draft 后重跑 |
 | kmods 在路由器上 `UNTRUSTED` | kmods 包和镜像的 `<label>`/release 不匹配；换用同一变体的包，或把包里的 `public-key.pem` 放进 `/etc/apk/keys/` |
 | `mt5700` 在 `Install Rust target` 失败 | 检查 `aarch64-unknown-linux-musl` 是否装到；脚本有 rsproxy 回退 |
 | 标签提交不匹配 | 删掉旧 tag/release，或换新标签；不要强行把新镜像挂到旧标签 |
@@ -262,7 +275,7 @@ openssl pkey -pubin -in /etc/apk/keys/public-key.pem -outform DER | sha256sum
 | 重跑时无法覆盖已发布资产 | 仓库启用了 release immutability；已发布 release 的资产不可改，换新标签重发 |
 | `5gmodem` 接近 360 分钟超时 | 用更大的 runner，或把它拆成单独 workflow / 降低并行度 |
 
-`publish` 任务即使 `publish=false` 也会运行：它会下载 20 个资产、逐个验证
+`publish` 任务即使 `publish=false` 也会运行：它会下载 25 个资产、逐个验证
 kmods 签名、生成 `SHA256SUMS` 并上传，只是最后不把 draft 转正。所以手动构建
 留下的 draft 也是完整的。
 
@@ -277,6 +290,7 @@ make prepare MODEM_MANAGER=qmodem
 make prepare MODEM_MANAGER=mt5700
 make prepare MODEM_MANAGER=5gmodem
 make prepare MODEM_MANAGER=simple
+make prepare MODEM_MANAGER=qmodem WIFI=mt76hnat
 make prepare ALL_KMODS=1 MODEM_MANAGER=qmodem   # 确认 CONFIG_ALL_KMODS 生效
 ```
 

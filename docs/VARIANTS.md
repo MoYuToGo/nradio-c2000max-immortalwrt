@@ -118,9 +118,10 @@ image     scripts/make-sd-image.sh 按标签命名并再次校验
 也从 `out/build-info.txt` 读标签，或用 `LABEL=` 覆盖）。**跨变体升级必须
 `sysupgrade -n`**：不同蜂窝栈/驱动栈的 UCI 默认项不兼容，保留配置容易起不来。
 
-GitHub Actions 构建四个 modem 变体（`WIFI=mt76`、无风扇），每个变体 2 个镜像
-包 + 3 个 kmods 资产（源、签名、公钥），共 20 个资产；每个变体用自己的临时
-密钥签名。镜像标签与本地构建一致；矩阵、权限和排错见 [`CI.md`](CI.md)。
+GitHub Actions 构建四个 modem 变体（`WIFI=mt76`、无风扇）加一个
+`qmodem` + `WIFI=mt76hnat` 组合，每个变体 2 个镜像包 + 3 个 kmods 资产（源、
+签名、公钥），共 25 个资产；每个变体用自己的临时密钥签名。镜像标签与本地
+构建一致；矩阵、权限和排错见 [`CI.md`](CI.md)。
 
 `scripts/make-sd-image.sh` 不会凭 `MODEM_MANAGER=` 参数给镜像命名，而是读
 `out/build-info.txt`：

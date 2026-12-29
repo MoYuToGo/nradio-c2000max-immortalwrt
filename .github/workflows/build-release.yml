@@ -1,24 +1,25 @@
 # Build the NRadio C2000-MAX SD images on GitHub Actions and attach them to a
 # GitHub release.
 #
-# Four modem stacks (WIFI=mt76, PWM_FAN=0) each produce an image, a sysupgrade
-# tar, and a signed full-kmods feed (ALL_KMODS=1).  Every build generates its
-# own ephemeral APK signing key, masks it immediately, uses it for that
-# variant's image and kmods feed, and deletes it right after signing.  There is
-# no key shared between jobs and no signing secret in the repository.
+# Five variants (the four modem stacks on WIFI=mt76 plus qmodem on
+# WIFI=mt76hnat, all PWM_FAN=0) each produce an image, a sysupgrade tar, and a
+# signed full-kmods feed (ALL_KMODS=1).  Every build generates its own ephemeral
+# APK signing key, masks it immediately, uses it for that variant's image and
+# kmods feed, and deletes it right after signing.  There is no key shared
+# between jobs and no signing secret in the repository.
 #
 # All actions here declare Node.js 24: actions/checkout@v7 and
 # actions/upload-artifact@v7.  Do not downgrade to v4 (Node.js 20, which the
 # runner has to force onto Node.js 24 and reports as a deprecation warning);
 # upload-artifact@v5 still declares node20, so v6 is the first usable major.
 #
-# Assets per run (20):
+# Assets per run (25):
 #
-#   4 x nradio_c2000-max-SD_25.12-<label>.img
-#   4 x nradio_c2000-max-SD_25.12-<label>-sysupgrade.tar
-#   4 x nradio_c2000-max-kmods_25.12-<label>-<kver>.tar.gz
-#   4 x ...tar.gz.sig
-#   4 x nradio_c2000-max-kmods_25.12-<label>-public-key.pem
+#   5 x nradio_c2000-max-SD_25.12-<label>.img
+#   5 x nradio_c2000-max-SD_25.12-<label>-sysupgrade.tar
+#   5 x nradio_c2000-max-kmods_25.12-<label>-<kver>.tar.gz
+#   5 x ...tar.gz.sig
+#   5 x nradio_c2000-max-kmods_25.12-<label>-public-key.pem
 #
 # Each image embeds its own build's public key at
 # /etc/apk/keys/public-key.pem, so it trusts the kmods feed published next to
@@ -26,7 +27,7 @@
 # that carry the same <label> as the image.
 #
 # The build jobs upload their assets straight to a draft release instead of
-# using actions/upload-artifact: four image sets plus four kmods feeds are far
+# using actions/upload-artifact: five image sets plus five kmods feeds are far
 # beyond the 500 MB artifact quota of a private repository on the free plan.
 # A final job writes SHA256SUMS and publishes the draft (unless a manual run
 # asked to keep it as a draft).
@@ -48,7 +49,7 @@ on:
         default: ''
         type: string
       publish:
-        description: 'Publish the release after all four builds succeed'
+        description: 'Publish the release after all five builds succeed'
         required: false
         default: true
         type: boolean
@@ -69,7 +70,6 @@ env:
   # GitHub's standard runner has 4 vCPUs.  Set the C2000_BUILD_JOBS repository
   # variable when using a larger runner.
   BUILD_JOBS: ${{ vars.C2000_BUILD_JOBS || '4' }}
-  WIFI_STACK: mt76
   PWM_FAN: '0'
 
 jobs:
@@ -154,13 +154,14 @@ jobs:
             printf -- '- 仓库提交：`%s`\n' "$SHA"
             printf -- '- 上游基线：ImmortalWrt `openwrt-25.12` @ `%s`（Linux 6.12）\n' "$UPSTREAM_REF"
             printf -- '- 构建时间：`%s`\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            printf -- '- 变体：`modem=qmodem|mt5700|5gmodem|simple`，`wifi=%s`，PWM 风扇关闭\n' "$WIFI_STACK"
-            printf -- '- 全量 kmod：四个变体都以 `ALL_KMODS=1` 构建，各带一套签名 kmods 源\n'
+            printf -- '- 变体：`modem=qmodem|mt5700|5gmodem|simple` + `wifi=mt76`，另加 `qmodem` + `wifi=mt76hnat`，PWM 风扇关闭\n'
+            printf -- '- 全量 kmod：五个变体都以 `ALL_KMODS=1` 构建，各带一套签名 kmods 源\n'
             printf -- '- 签名：每个变体构建时生成一把临时 APK 密钥，签名后立即删除；公钥随镜像和 release 发布\n\n'
             cat <<'EOF'
           ## 镜像与 kmods 资产
 
-          四个蜂窝管理栈，每个变体 5 个文件（共 20 个资产）：
+          四个蜂窝管理栈（`wifi=mt76`）加一个 `qmodem` + `wifi=mt76hnat` 组合，
+          每个变体 5 个文件（共 25 个资产）：
 
           | 变体 | 完整 SD 镜像 | 系统内升级 | kmods 源 | kmods 签名 | kmods 公钥 |
           |---|---|---|---|---|---|
@@ -168,6 +169,7 @@ jobs:
           | `mt5700` | `...-mt5700.img` | `...-mt5700-sysupgrade.tar` | `...-kmods_25.12-mt5700-<kver>.tar.gz` | `...tar.gz.sig` | `...-mt5700-public-key.pem` |
           | `5gmodem` | `...-5gmodem.img` | `...-5gmodem-sysupgrade.tar` | `...-kmods_25.12-5gmodem-<kver>.tar.gz` | `...tar.gz.sig` | `...-5gmodem-public-key.pem` |
           | `simple` | `...-simple.img` | `...-simple-sysupgrade.tar` | `...-kmods_25.12-simple-<kver>.tar.gz` | `...tar.gz.sig` | `...-simple-public-key.pem` |
+          | `qmodem` + `mt76hnat` | `nradio_c2000-max-SD_25.12-qmodem-mt76hnat.img` | `...-qmodem-mt76hnat-sysupgrade.tar` | `nradio_c2000-max-kmods_25.12-qmodem-mt76hnat-<kver>.tar.gz` | `...tar.gz.sig` | `...-qmodem-mt76hnat-public-key.pem` |
 
           `<kver>` 是内核标识（形如 `6.12.122-1-<vermagic>`）。`...-sysupgrade.tar`
           只能用于已经在跑本适配的 SD 系统内升级，不能用于首刷。
@@ -215,8 +217,8 @@ jobs:
           镜像只写到 squashfs 末尾（约 54 MiB），不再提供 `bootonly` 变体：
           首次启动时 `c2000-growfs` 会把 rootfs 扩到卡尾并清掉 overlay 位置的旧数据。
 
-          `SHA256SUMS` 在所有构建完成后生成，覆盖全部 20 个资产（8 个镜像 +
-          4 个 kmods 包 + 4 个 kmods 签名 + 4 个 kmods 公钥）。
+          `SHA256SUMS` 在所有构建完成后生成，覆盖全部 25 个资产（10 个镜像 +
+          5 个 kmods 包 + 5 个 kmods 签名 + 5 个 kmods 公钥）。
 
           ## 刷写与升级
 
@@ -271,11 +273,11 @@ jobs:
           fi
 
   # -------------------------------------------------------------------- build
-  # One job per modem stack.  Builds are independent, so a failure in one stack
+  # One job per variant.  Builds are independent, so a failure in one variant
   # does not cancel the others (fail-fast: false); the release job still waits
   # for all of them before publishing.
   build:
-    name: Build ${{ matrix.modem }}
+    name: Build ${{ matrix.label }}
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -284,15 +286,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        modem:
-          - qmodem
-          - mt5700
-          - 5gmodem
-          - simple
+        include:
+          - modem: qmodem
+            wifi: mt76
+            label: qmodem
+          - modem: mt5700
+            wifi: mt76
+            label: mt5700
+          - modem: 5gmodem
+            wifi: mt76
+            label: 5gmodem
+          - modem: simple
+            wifi: mt76
+            label: simple
+          # 主线 mt76 + 厂商 HNAT（USB WAN 硬件 NAT）。
+          - modem: qmodem
+            wifi: mt76hnat
+            label: qmodem-mt76hnat
     env:
       # Not MODEM: make imports the environment and the Makefile refuses an
       # environment-supplied MODEM (it is only the internal axis name now).
       MODEM_STACK: ${{ matrix.modem }}
+      WIFI_STACK: ${{ matrix.wifi }}
+      LABEL: ${{ matrix.label }}
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout
@@ -398,7 +414,7 @@ jobs:
             WIFI="$WIFI_STACK" \
             PWM_FAN="$PWM_FAN" \
             ALL_KMODS=1 \
-            SIGN_KEY="$APK_KEY_DIR/private-key.pem" 2>&1 | tee "build-$MODEM_STACK.log"
+            SIGN_KEY="$APK_KEY_DIR/private-key.pem" 2>&1 | tee "build-$LABEL.log"
 
       # Signing is over once the build step returns (the image index and the
       # kmods feed are both signed inside it).  Delete the private key before
@@ -415,7 +431,7 @@ jobs:
       - name: Check the expected packages
         run: |
           set -euo pipefail
-          base="out/nradio_c2000-max-SD_25.12-$MODEM_STACK"
+          base="out/nradio_c2000-max-SD_25.12-$LABEL"
           for f in "$base.img" "$base-sysupgrade.tar"; do
             if [ ! -s "$f" ]; then
               echo "::error::missing or empty: $f"
@@ -423,9 +439,9 @@ jobs:
             fi
             ls -lh "$f"
           done
-          kmods=$(ls out/nradio_c2000-max-kmods_25.12-"$MODEM_STACK"-*.tar.gz 2>/dev/null || true)
+          kmods=$(ls out/nradio_c2000-max-kmods_25.12-"$LABEL"-[0-9]*.tar.gz 2>/dev/null || true)
           if [ -z "$kmods" ] || [ ! -s "$kmods" ]; then
-            echo "::error::no kmods feed was produced for $MODEM_STACK"
+            echo "::error::no kmods feed was produced for $LABEL"
             exit 1
           fi
           if [ ! -s "$kmods.sig" ]; then
@@ -458,7 +474,7 @@ jobs:
             exit 1
           fi
           echo "image trusts this build's APK signing key ($image_fp)"
-          echo "variant: $MODEM_STACK"
+          echo "variant: $LABEL (modem=$MODEM_STACK wifi=$WIFI_STACK)"
           cat out/build-info.txt
           cat out/kmods-info.txt
 
@@ -468,13 +484,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          base="out/nradio_c2000-max-SD_25.12-$MODEM_STACK"
-          kmods=$(ls out/nradio_c2000-max-kmods_25.12-"$MODEM_STACK"-*.tar.gz)
+          base="out/nradio_c2000-max-SD_25.12-$LABEL"
+          kmods=$(ls out/nradio_c2000-max-kmods_25.12-"$LABEL"-[0-9]*.tar.gz)
           mkdir -p release
           cp -- "$base.img" "$base-sysupgrade.tar" release/
           cp -- "$kmods" "$kmods.sig" release/
           cp -- out/apk-signing-public-key.pem \
-                "release/nradio_c2000-max-kmods_25.12-$MODEM_STACK-public-key.pem"
+                "release/nradio_c2000-max-kmods_25.12-$LABEL-public-key.pem"
           gh release upload "$TAG" release/* --clobber
 
       - name: Upload build log
@@ -482,13 +498,13 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: build-log-${{ matrix.modem }}
-          path: build-${{ matrix.modem }}.log
+          name: build-log-${{ matrix.label }}
+          path: build-${{ matrix.label }}.log
           if-no-files-found: warn
           retention-days: 7
 
   # ------------------------------------------------------------------ publish
-  # Download the 20 firmware assets from the draft, verify each kmods signature
+  # Download the 25 firmware assets from the draft, verify each kmods signature
   # against its own public key, and write one combined SHA256SUMS.  This runs
   # even for a manual "keep as draft" build, so a draft is always complete;
   # only the final flip to published is conditional.
@@ -517,15 +533,15 @@ jobs:
             --pattern 'nradio_c2000-max-*' \
             --dir "$assets"
           count=$(find "$assets" -maxdepth 1 -type f | wc -l)
-          if [ "$count" -ne 20 ]; then
-            echo "::error::expected 20 firmware assets, found $count"
+          if [ "$count" -ne 25 ]; then
+            echo "::error::expected 25 firmware assets, found $count"
             find "$assets" -maxdepth 1 -type f -printf '%f\n' | sort
             exit 1
           fi
 
-          for label in qmodem mt5700 5gmodem simple; do
+          for label in qmodem mt5700 5gmodem simple qmodem-mt76hnat; do
             kmods=$(find "$assets" -maxdepth 1 \
-              -name "nradio_c2000-max-kmods_25.12-$label-*.tar.gz" | head -n1)
+              -name "nradio_c2000-max-kmods_25.12-$label-[0-9]*.tar.gz" | head -n1)
             pub="$assets/nradio_c2000-max-kmods_25.12-$label-public-key.pem"
             if [ -z "$kmods" ] || [ ! -s "$kmods" ] || \
                [ ! -s "$kmods.sig" ] || [ ! -s "$pub" ]; then
